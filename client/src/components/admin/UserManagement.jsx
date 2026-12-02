@@ -1,73 +1,309 @@
-import { useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
-import { createUser, getUsers, resetUserPassword } from "../../services/admin";
+import { useCallback, useEffect, useState } from "react";
+import { KeyRound, Save, Shield, UserPlus, X } from "lucide-react";
+import {
+  createUser,
+  getUsers,
+  resetUserPassword,
+  updateUserPermissions,
+} from "../../services/admin";
+import { DEFAULT_STAFF_PERMISSIONS, STAFF_PAGES } from "../../config/staffAccess";
+
+const initialForm = {
+  name: "",
+  email: "",
+  password: "",
+  role: "employee",
+  permissions: DEFAULT_STAFF_PERMISSIONS.employee,
+};
 
 export default function UserManagement() {
-  const { register, handleSubmit, reset } = useForm();
   const [users, setUsers] = useState([]);
   const [passwords, setPasswords] = useState({});
+  const [form, setForm] = useState(initialForm);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [resettingEmail, setResettingEmail] = useState("");
+  const [editingPermissionsId, setEditingPermissionsId] = useState(null);
+  const [permissionDraft, setPermissionDraft] = useState([]);
+  const [savingPermissionsId, setSavingPermissionsId] = useState(null);
 
-  const load = async () => {
-    const res = await getUsers();
-    setUsers(Array.isArray(res) ? res : res?.users ?? []);
-  };
+  const load = useCallback(async () => {
+    try {
+      const res = await getUsers();
+      setUsers(Array.isArray(res) ? res : res?.users ?? []);
+      setError("");
+    } catch (err) {
+      setError(err.message || "Could not load store staff");
+    }
+  }, []);
 
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
-  const onCreate = async (data) => {
-    await createUser(data);
-    reset();
-    load();
+  const onCreate = async (event) => {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+    setSaving(true);
+    try {
+      const result = await createUser(form);
+      setNotice(`Created ${result.user.name} (${result.user.role.replace("_", " ")}).`);
+      setForm(initialForm);
+      await load();
+    } catch (err) {
+      setError(err.message || "Could not create the staff account");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const changeRole = (role) => {
+    setForm((current) => ({
+      ...current,
+      role,
+      permissions: DEFAULT_STAFF_PERMISSIONS[role],
+    }));
+  };
+
+  const togglePermission = (pageId) => {
+    setForm((current) => ({
+      ...current,
+      permissions: current.permissions.includes(pageId)
+        ? current.permissions.filter((permission) => permission !== pageId)
+        : [...current.permissions, pageId],
+    }));
+  };
+
+  const updatePassword = async (user) => {
+    const password = passwords[user.email] || "";
+    setError("");
+    setNotice("");
+    setResettingEmail(user.email);
+    try {
+      await resetUserPassword(user.email, password);
+      setPasswords((current) => ({ ...current, [user.email]: "" }));
+      setNotice(`Password updated for ${user.name || user.email}.`);
+    } catch (err) {
+      setError(err.message || "Could not update the staff password");
+    } finally {
+      setResettingEmail("");
+    }
+  };
+
+  const editPermissions = (user) => {
+    setError("");
+    setNotice("");
+    setEditingPermissionsId(String(user.id));
+    setPermissionDraft(Array.isArray(user.permissions) ? [...user.permissions] : []);
+  };
+
+  const toggleStaffPermission = (pageId) => {
+    setPermissionDraft((current) => current.includes(pageId)
+      ? current.filter((permission) => permission !== pageId)
+      : [...current, pageId]);
+  };
+
+  const savePermissions = async (user) => {
+    setError("");
+    setNotice("");
+    setSavingPermissionsId(String(user.id));
+    try {
+      const result = await updateUserPermissions(user.id, permissionDraft);
+      const updatedPermissions = result.user.permissions;
+      setUsers((current) => current.map((entry) =>
+        String(entry.id) === String(user.id)
+          ? { ...entry, permissions: updatedPermissions }
+          : entry
+      ));
+      setEditingPermissionsId(null);
+      setPermissionDraft([]);
+      setNotice(`Permissions updated for ${user.name || user.email}.`);
+    } catch (err) {
+      setError(err.message || "Could not update staff permissions");
+    } finally {
+      setSavingPermissionsId(null);
+    }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800 dark:bg-rose-950/40 dark:text-rose-200">{error}</p>}
+      {notice && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">{notice}</p>}
 
-      {/* CREATE USER */}
-      <div className="border p-4 rounded">
-        <h2 className="font-semibold mb-2">Register User</h2>
-
-        <form
-          onSubmit={handleSubmit(onCreate)}
-          className="grid grid-cols-2 gap-3"
-        >
-          <input {...register("email")} placeholder="Email" required />
-          <input type="password" {...register("password")} placeholder="Password" required />
-          <input {...register("storeName")} placeholder="Store Name" />
-          <input {...register("phone")} placeholder="Phone" />
-          <input {...register("country")} placeholder="Country" />
-
-          <button className="col-span-2 bg-emerald-600 text-white p-2 rounded">
-            Create User
-          </button>
-        </form>
-      </div>
-
-      {/* USERS */}
-      <div className="border p-4 rounded">
-        <h2 className="font-semibold mb-2">Users</h2>
-
-        {users.map((u) => (
-          <div key={u.email} className="flex gap-2 items-center mb-2">
-            <div className="flex-1">{u.email}</div>
-
+      <form onSubmit={onCreate} className="space-y-4 rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+        <div className="flex items-center gap-2">
+          <UserPlus size={18} className="text-emerald-600" />
+          <h3 className="font-semibold">Create a staff login</h3>
+        </div>
+        <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+          <label className="space-y-1 text-sm">
+            <span>Employee name</span>
             <input
-              type="password"
-              placeholder="New password"
-              onChange={(e) =>
-                setPasswords((p) => ({ ...p, [u.email]: e.target.value }))
-              }
+              className="w-full min-w-0 rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+              autoComplete="name"
+              placeholder="e.g. Alex Kimani"
+              value={form.name}
+              onChange={(event) => setForm({ ...form, name: event.target.value })}
+              maxLength={120}
+              required
             />
-
-            <button
-              onClick={() => resetUserPassword(u.email, passwords[u.email])}
-              className="bg-blue-600 text-white px-3 py-1 rounded"
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Login username (email)</span>
+            <input
+              className="w-full min-w-0 rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+              type="email"
+              autoComplete="username"
+              placeholder="e.g. alex@example.com"
+              value={form.email}
+              onChange={(event) => setForm({ ...form, email: event.target.value })}
+              required
+            />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Role</span>
+            <select
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+              value={form.role}
+              onChange={(event) => changeRole(event.target.value)}
             >
-              Update
-            </button>
+              <option value="employee">Employee</option>
+              <option value="store_manager">Store manager</option>
+            </select>
+          </label>
+          <label className="space-y-1 text-sm">
+            <span>Initial password</span>
+            <input
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+              type="password"
+              autoComplete="new-password"
+              placeholder="At least 12 characters"
+              minLength={12}
+              maxLength={128}
+              value={form.password}
+              onChange={(event) => setForm({ ...form, password: event.target.value })}
+              required
+            />
+          </label>
+        </div>
+
+        <fieldset className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+          <legend className="px-1 text-sm font-semibold">Pages this account can access</legend>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {STAFF_PAGES.map((page) => (
+              <label key={page.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-slate-50 dark:hover:bg-slate-800">
+                <input
+                  type="checkbox"
+                  checked={form.permissions.includes(page.id)}
+                  onChange={() => togglePermission(page.id)}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                {page.label}
+              </label>
+            ))}
           </div>
+        </fieldset>
+        <button
+          type="submit"
+          disabled={saving}
+          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+        >
+          <UserPlus size={16} />
+          {saving ? "Creating account…" : "Create staff account"}
+        </button>
+      </form>
+
+      <div className="space-y-3">
+        <h3 className="font-semibold">Store staff</h3>
+        {users.length === 0 && <p className="text-sm text-slate-500">No staff accounts for this store yet.</p>}
+        {users.map((user) => (
+          <article key={user.id} className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+            <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-start">
+              <div className="min-w-0">
+                <p className="break-words font-semibold">{user.name || "Unnamed staff member"}</p>
+                <p className="break-all text-sm text-slate-500">{user.email}</p>
+              </div>
+              <span className="w-fit rounded-full bg-violet-100 px-2.5 py-1 text-xs font-semibold capitalize text-violet-800 dark:bg-violet-950 dark:text-violet-200">
+                {user.role.replace("_", " ")}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500">
+              Access: {(user.permissions || []).map((id) => STAFF_PAGES.find((page) => page.id === id)?.label || id).join(", ") || "No pages"}
+            </p>
+            {editingPermissionsId === String(user.id) ? (
+              <fieldset className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+                <legend className="px-1 text-sm font-semibold">Allowed pages</legend>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {STAFF_PAGES.map((page) => (
+                    <label key={page.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-slate-50 dark:hover:bg-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={permissionDraft.includes(page.id)}
+                        onChange={() => toggleStaffPermission(page.id)}
+                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      {page.label}
+                    </label>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => savePermissions(user)}
+                    disabled={savingPermissionsId === String(user.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <Save size={15} />
+                    {savingPermissionsId === String(user.id) ? "Saving…" : "Save access"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingPermissionsId(null);
+                      setPermissionDraft([]);
+                    }}
+                    disabled={savingPermissionsId === String(user.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    <X size={15} />
+                    Cancel
+                  </button>
+                </div>
+              </fieldset>
+            ) : (
+              <button
+                type="button"
+                onClick={() => editPermissions(user)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+              >
+                <Shield size={15} />
+                Edit page access
+              </button>
+            )}
+            <div className="flex min-w-0 gap-2">
+              <input
+                className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                type="password"
+                autoComplete="new-password"
+                minLength={12}
+                maxLength={128}
+                placeholder="Set a new password (12+ characters)"
+                value={passwords[user.email] || ""}
+                onChange={(event) => setPasswords((current) => ({ ...current, [user.email]: event.target.value }))}
+              />
+              <button
+                type="button"
+                onClick={() => updatePassword(user)}
+                disabled={resettingEmail === user.email}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-2 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50 dark:bg-slate-700"
+              >
+                <KeyRound size={15} />
+                {resettingEmail === user.email ? "Saving…" : "Reset"}
+              </button>
+            </div>
+          </article>
         ))}
       </div>
     </div>

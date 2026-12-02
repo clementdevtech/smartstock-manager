@@ -1,0 +1,8 @@
+{
+  "appId": "com.smartstock.manager",
+  "appName": "SmartStock Manager",
+  "webDir": "client/dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

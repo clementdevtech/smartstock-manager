@@ -2,7 +2,7 @@ import { useContext } from "react";
 import { Navigate } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 
-export default function AdminRoute({ children }) {
+export default function AdminRoute({ children, permission }) {
   const { user, loading } = useContext(AuthContext);
 
   // Wait until auth state is restored
@@ -19,11 +19,22 @@ export default function AdminRoute({ children }) {
     return <Navigate to="/login" replace />;
   }
 
-  // Logged in but not admin
-  if (user.role?.toLowerCase() !== "admin") {
-    return <Navigate to="/pos" replace />;
+  const role = user.role?.toLowerCase();
+  const permissions = Array.isArray(user.permissions) ? user.permissions : [];
+  const isLegacyPosUser = role === "user" && permissions.length === 0 && permission === "pos";
+  const allowed =
+    role === "admin" ||
+    (role === "superadmin" && permission === "activity") ||
+    isLegacyPosUser ||
+    (permission && permissions.includes(permission));
+
+  if (!allowed) {
+    return (
+      <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
+        Your account does not have permission to view this page.
+      </div>
+    );
   }
 
-  // Admin access granted
   return children;
 }

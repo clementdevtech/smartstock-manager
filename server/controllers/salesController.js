@@ -2,6 +2,8 @@ const asyncHandler = require("express-async-handler");
 const crypto = require("crypto");
 const db = require("../sqlite");
 const { query } = require("../config/db");
+const syncOfflineSales = require("../sync/syncSales");
+const { queryForStore } = require("../services/storeDatabase");
 
 const getTenant = (req) => ({
   adminId: req.user.adminId || req.user.id,
@@ -26,6 +28,49 @@ const parseSale = (sale) => ({
   items: JSON.parse(sale.items || "[]"),
 });
 
+async function ensureSaleSyncedForPayment(saleId, tenant) {
+  let local = db.get(
+    `SELECT syncStatus FROM offline_sales
+     WHERE saleId = ? AND adminId = ? AND storeId = ?`,
+    [saleId, tenant.adminId, tenant.storeId]
+  );
+  if (local?.syncStatus !== "synced") {
+    await syncOfflineSales();
+  }
+  let remote = await queryForStore(tenant.adminId, tenant.storeId,
+    `SELECT sale_id FROM smartstock_sales
+     WHERE sale_id = $1 AND admin_id = $2 AND store_id = $3
+     LIMIT 1`,
+    [saleId, tenant.adminId, tenant.storeId]
+  );
+  if (!remote.rows.length && local?.syncStatus === "synced") {
+    db.run(
+      `UPDATE offline_sales SET syncStatus = 'pending'
+       WHERE saleId = ? AND adminId = ? AND storeId = ? AND paymentStatus = 'pending'`,
+      [saleId, tenant.adminId, tenant.storeId]
+    );
+    await syncOfflineSales();
+    remote = await queryForStore(tenant.adminId, tenant.storeId,
+      `SELECT sale_id FROM smartstock_sales
+       WHERE sale_id = $1 AND admin_id = $2 AND store_id = $3
+       LIMIT 1`,
+      [saleId, tenant.adminId, tenant.storeId]
+    );
+  }
+  if (!remote.rows.length) {
+    throw Object.assign(
+      new Error("Sale is saved locally, but payment checkout is waiting for sale sync"),
+      { statusCode: 503 }
+    );
+  }
+  db.run(
+    `UPDATE offline_sales
+     SET syncStatus = 'synced', retryCount = 0, syncedAt = CURRENT_TIMESTAMP
+     WHERE saleId = ? AND adminId = ? AND storeId = ?`,
+    [saleId, tenant.adminId, tenant.storeId]
+  );
+}
+
 async function resolveItem(itemId, tenant) {
   let item = db.get(
     `SELECT * FROM local_items
@@ -37,7 +82,7 @@ async function resolveItem(itemId, tenant) {
 
   if (item || !(await isOnline())) return item;
 
-  const remote = await query(
+  const remote = await queryForStore(tenant.adminId, tenant.storeId,
     `SELECT id, sku, name, retail_price, wholesale_price, quantity,
             low_stock_threshold, unit, deleted
      FROM items
@@ -126,10 +171,14 @@ function saveSale(payload, tenant, cashierId) {
     if (amountPaid < 0 || amountPaid > total) {
       throw Object.assign(new Error("Amount paid must be between zero and total"), { statusCode: 400 });
     }
-    if (amountPaid < total && (!payload.customerName || payload.customerName === "Walk-in Customer")) {
+    const pendingPayment = payload.paymentStatus === "pending";
+    if (amountPaid < total && !pendingPayment &&
+        (!payload.customerName || payload.customerName === "Walk-in Customer")) {
       throw Object.assign(new Error("A customer name is required for unpaid balances"), { statusCode: 400 });
     }
-    const paymentStatus = amountPaid >= total ? "paid" : amountPaid > 0 ? "partial" : "credit";
+    const paymentStatus = pendingPayment
+      ? "pending"
+      : amountPaid >= total ? "paid" : amountPaid > 0 ? "partial" : "credit";
     const timestamp = new Date().toISOString();
     const receiptNo = `R-${payload.saleId.slice(0, 12).toUpperCase()}`;
 
@@ -137,14 +186,15 @@ function saveSale(payload, tenant, cashierId) {
       `INSERT INTO offline_sales (
          saleId, receiptNo, items, subtotal, discountAmount, taxRate, tax,
          total, costOfGoods, grossProfit, currency, paymentType, paymentMethod,
-         paymentStatus, amountPaid, customerName, cashierId, storeId, adminId,
+         paymentStatus, amountPaid, customerName, customerId, cashierId, storeId, adminId,
          syncStatus, createdAt, updatedAt
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
       [
         payload.saleId, receiptNo, JSON.stringify(snapshots), subtotal,
         discountAmount, payload.taxRate, tax, total, costOfGoods, grossProfit,
         payload.currency, payload.paymentMethod, payload.paymentMethod,
-        paymentStatus, amountPaid, payload.customerName, cashierId,
+        paymentStatus, amountPaid, payload.customerName, payload.customerId,
+        cashierId,
         tenant.storeId, tenant.adminId, timestamp, timestamp,
       ]
     );
@@ -219,10 +269,32 @@ const createSale = asyncHandler(async (req, res) => {
     [saleId, tenant.adminId, tenant.storeId]
   );
   if (previousSale) {
+    if (previousSale.paymentStatus === "pending") {
+      await ensureSaleSyncedForPayment(saleId, tenant);
+    }
     return res.status(200).json({
       message: "Sale already recorded",
       ...parseSale(previousSale),
     });
+  }
+
+  const customerId = body.customerId == null || body.customerId === ""
+    ? null
+    : String(body.customerId).trim();
+  if (customerId && !/^[0-9a-f-]{36}$/i.test(customerId)) {
+    res.status(400);
+    throw new Error("Customer ID must be a UUID");
+  }
+  const customer = customerId
+    ? db.get(
+        `SELECT id, name FROM local_customers
+         WHERE id = ? AND adminId = ? AND storeId = ? AND deleted = 0`,
+        [customerId, tenant.adminId, tenant.storeId]
+      )
+    : null;
+  if (customerId && !customer) {
+    res.status(404);
+    throw new Error("Customer not found for this store");
   }
 
   const normalized = new Map();
@@ -248,9 +320,14 @@ const createSale = asyncHandler(async (req, res) => {
   }
 
   const paymentMethod = String(body.paymentMethod || body.paymentType || "cash").toLowerCase();
-  if (!["cash", "mpesa", "card", "bank", "credit", "other"].includes(paymentMethod)) {
+  if (!["cash", "mpesa", "card", "bank", "credit", "other", "stripe", "paystack", "pesapal", "terminal"].includes(paymentMethod)) {
     res.status(400);
     throw new Error("Unsupported payment method");
+  }
+  if (body.paymentStatus === "pending" &&
+      ["cash", "credit"].includes(paymentMethod)) {
+    res.status(400);
+    throw new Error("Cash and credit sales cannot be marked as provider-pending");
   }
   const taxRate = Number(body.taxRate ?? 0);
   if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 1) {
@@ -269,11 +346,16 @@ const createSale = asyncHandler(async (req, res) => {
     discountAmount: Number(body.discountAmount || 0),
     taxRate,
     amountPaid: body.amountPaid == null ? undefined : Number(body.amountPaid),
-    paymentStatus: body.paymentStatus,
+    paymentStatus: body.paymentStatus === "pending" ? "pending" : body.paymentStatus,
     paymentMethod,
     currency,
-    customerName: String(body.customerName || "Walk-in Customer").trim().slice(0, 160),
+    customerId,
+    customerName: customer?.name || String(body.customerName || "Walk-in Customer").trim().slice(0, 160),
   }, tenant, req.user.id);
+
+  if (result.sale.paymentStatus === "pending") {
+    await ensureSaleSyncedForPayment(saleId, tenant);
+  }
 
   res.status(result.created ? 201 : 200).json({
     message: result.created ? "Sale recorded" : "Sale already recorded",

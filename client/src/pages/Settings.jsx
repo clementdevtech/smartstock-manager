@@ -18,6 +18,7 @@ import Toast from "../components/Toast";
 
 import { api } from "../utils/api";
 import { useBusiness } from "../context/BusinessContext";
+import { BUSINESS_TYPES } from "../utils/businessTypes";
 
 import { changePassword,
   getBusinessInfo,
@@ -27,7 +28,7 @@ import { changePassword,
 const Settings = () => {
   const [profile, setProfile] = useState(null);
   const [toast, setToast] = useState(null);
-  const { businessType, setBusinessType } = useBusiness();
+  const { businessType, updateBusinessType, businessTypeSyncPending } = useBusiness();
 
   const [darkMode, setDarkMode] = useState(
     localStorage.getItem("theme") === "dark"
@@ -48,18 +49,32 @@ const Settings = () => {
     email: "",
   });
 
-  const BUSINESS_TYPES = [
-  "retail",
-  "pharmacy",
-  "restaurant",
-  "wholesale",
-  "electronics",
-  "hardware",
-];
+const PAYMENT_PROVIDER_FIELDS = {
+  mpesa: ["consumerKey", "consumerSecret", "shortcode", "passkey", "callbackUrl"],
+  stripe: ["secretKey", "webhookSecret", "successUrl", "cancelUrl"],
+  paystack: ["secretKey", "callbackUrl"],
+  pesapal: ["consumerKey", "consumerSecret", "ipnId", "callbackUrl"],
+};
 
+const fieldLabels = {
+  consumerKey: "Consumer key",
+  consumerSecret: "Consumer secret",
+  shortcode: "Business shortcode",
+  passkey: "STK passkey",
+  callbackUrl: "Public callback URL",
+  secretKey: "Secret key",
+  webhookSecret: "Webhook signing secret",
+  successUrl: "Success URL",
+  cancelUrl: "Cancel URL",
+  ipnId: "IPN ID",
+};
 
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [showBusinessModal, setShowBusinessModal] = useState(false);
+  const [integrationStatus, setIntegrationStatus] = useState(null);
+  const [integrationDrafts, setIntegrationDrafts] = useState({});
+  const [savingIntegration, setSavingIntegration] = useState("");
+  const [savingBusinessType, setSavingBusinessType] = useState(false);
 
   const [passwords, setPasswords] = useState({
     currentPassword: "",
@@ -67,7 +82,7 @@ const Settings = () => {
     confirmPassword: "",
   });
 
-  const isAdmin = profile?.role === "admin";
+  const isAdmin = ["admin", "superadmin"].includes(profile?.role);
 
   /* ================================
      LOAD USER PROFILE
@@ -95,6 +110,34 @@ const Settings = () => {
         );
     }
   }, [isAdmin]);
+
+  useEffect(() => {
+    if (profile?.role?.toLowerCase() !== "admin") return;
+    api("/api/integrations", "GET")
+      .then((result) => {
+        setIntegrationStatus(result.providers || []);
+      })
+      .catch((err) => setToast({
+        message: err.message || "Failed to load integration status",
+        type: "error",
+      }));
+  }, [profile?.role]);
+
+  const saveProviderSettings = async (provider) => {
+    const secrets = integrationDrafts[provider] || {};
+    setSavingIntegration(provider);
+    try {
+      await api(`/api/integrations/${provider}`, "PUT", { secrets });
+      const result = await api("/api/integrations", "GET");
+      setIntegrationStatus(result.providers || []);
+      setIntegrationDrafts((drafts) => ({ ...drafts, [provider]: {} }));
+      setToast({ message: `${provider} credentials saved securely`, type: "success" });
+    } catch (err) {
+      setToast({ message: err.message || "Could not save provider credentials", type: "error" });
+    } finally {
+      setSavingIntegration("");
+    }
+  };
 
   /* ================================
      THEME
@@ -254,20 +297,44 @@ const Settings = () => {
 
         {/* ===== BUSINESS TYPE (ADMIN ONLY) ===== */}
 
-  <div className="card">
-    <label className="block mb-1 font-medium">Business Type</label>
-    <select
-      value={businessType}
-      onChange={(e) => setBusinessType(e.target.value)}
-      className="w-full p-2 border rounded-md"
-    >
-      {BUSINESS_TYPES.map((type) => (
-        <option key={type} value={type}>
-          {type.charAt(0).toUpperCase() + type.slice(1)}
-        </option>
-      ))}
-    </select>
-  </div>
+  {isAdmin && (
+    <div className="card">
+      <label htmlFor="business-type" className="block mb-1 font-medium">Business Type</label>
+      <select
+        id="business-type"
+        value={businessType}
+        disabled={savingBusinessType}
+        onChange={async (event) => {
+          setSavingBusinessType(true);
+          try {
+            const result = await updateBusinessType(event.target.value);
+            setToast({
+              message: result.syncPending
+                ? "Business type saved on this device and will sync when the server is available"
+                : "Business type updated for this store",
+              type: result.syncPending ? "warning" : "success",
+            });
+          } catch (error) {
+            setToast({ message: error.message || "Could not update business type", type: "error" });
+          } finally {
+            setSavingBusinessType(false);
+          }
+        }}
+        className="w-full p-2 border rounded-md"
+      >
+        {BUSINESS_TYPES.map((type) => (
+          <option key={type} value={type}>
+            {type.charAt(0).toUpperCase() + type.slice(1)}
+          </option>
+        ))}
+      </select>
+      {businessTypeSyncPending && (
+        <p className="mt-2 text-sm text-amber-700" role="status">
+          This device has an unsynced store type change.
+        </p>
+      )}
+    </div>
+  )}
 
 
       {/* ===== BACKUP (ADMIN ONLY) ===== */}
@@ -287,6 +354,61 @@ const Settings = () => {
             </button>
           </div>
         </div>
+      )}
+
+      {profile?.role?.toLowerCase() === "admin" && (
+        <>
+          <section className="space-y-4">
+            <div>
+              <h2 className="text-lg font-bold">Payment integrations</h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Credentials are encrypted by the server and never shown again after saving.
+              </p>
+            </div>
+            <div className="grid gap-4 xl:grid-cols-2">
+              {Object.entries(PAYMENT_PROVIDER_FIELDS).map(([provider, fields]) => {
+                const status = integrationStatus?.find((item) => item.provider === provider);
+                return (
+                  <section key={provider} className="card space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="font-semibold capitalize">{provider}</h3>
+                      <span className="text-xs text-slate-500">
+                        {status?.configured ? "Credentials saved" : "Not configured"}
+                      </span>
+                    </div>
+                    {fields.map((field) => (
+                      <label key={field} className="block space-y-1 text-sm">
+                        <span>{fieldLabels[field]}</span>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={integrationDrafts[provider]?.[field] || ""}
+                          onChange={(event) => setIntegrationDrafts((drafts) => ({
+                            ...drafts,
+                            [provider]: {
+                              ...drafts[provider],
+                              [field]: event.target.value,
+                            },
+                          }))}
+                          placeholder={status?.configured ? "Enter a new value to replace the saved credential" : `Enter ${fieldLabels[field].toLowerCase()}`}
+                          className="input"
+                        />
+                      </label>
+                    ))}
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={savingIntegration === provider}
+                      onClick={() => saveProviderSettings(provider)}
+                    >
+                      {savingIntegration === provider ? "Saving…" : "Save credentials"}
+                    </button>
+                  </section>
+                );
+              })}
+            </div>
+          </section>
+        </>
       )}
 
       {/* ===== SECURITY ===== */}

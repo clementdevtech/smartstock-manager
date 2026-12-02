@@ -1,42 +1,50 @@
 const asyncHandler = require("express-async-handler");
-const { query } = require("../db"); // pg pool wrapper
+const { queryForStore } = require("../services/storeDatabase");
 
 /* =====================================================
    GET BALANCE SHEET (ANY TIME FRAME)
    /api/reports/balance-sheet?from=YYYY-MM-DD&to=YYYY-MM-DD
 ===================================================== */
 const getBalanceSheet = asyncHandler(async (req, res) => {
-  const adminId = req.user.id;
+  const adminId = req.user.adminId || req.user.id;
   const storeId = req.user.storeId;
 
   const from = req.query.from || "1970-01-01";
   const to = req.query.to || new Date().toISOString();
 
   /* ================= SALES ================= */
-  const salesResult = await query(
+  const salesResult = await queryForStore(
+    adminId,
+    storeId,
     `
     SELECT
       COUNT(*)::int AS transactions,
-      COALESCE(SUM(total_amount), 0) AS total_sales,
-      COALESCE(SUM(total_profit), 0) AS total_profit
-    FROM sales
+      COALESCE(SUM(total), 0) AS total_sales,
+      COALESCE(SUM(gross_profit), 0) AS total_profit
+    FROM smartstock_sales
     WHERE admin_id = $1
       AND store_id = $2
-      AND sale_date BETWEEN $3 AND $4
+      AND voided = false
+      AND sale_date >= $3::date
+      AND sale_date < $4::date + INTERVAL '1 day'
     `,
     [adminId, storeId, from, to]
   );
 
   /* ================= EXPENSES ================= */
-  const expensesResult = await query(
+  const expensesResult = await queryForStore(
+    adminId,
+    storeId,
     `
     SELECT
       expense_type,
       COALESCE(SUM(amount), 0) AS total
-    FROM expenses
+    FROM smartstock_expenses
     WHERE admin_id = $1
       AND store_id = $2
-      AND pay_date BETWEEN $3 AND $4
+      AND paid_at IS NOT NULL
+      AND paid_at >= $3::date
+      AND paid_at < $4::date + INTERVAL '1 day'
     GROUP BY expense_type
     `,
     [adminId, storeId, from, to]

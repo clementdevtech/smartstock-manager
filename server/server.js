@@ -10,10 +10,15 @@ const morgan = require("morgan");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 
-const { connectDB, dbStatus } = require("./config/db");
+const { connectDB, closeDB, dbStatus } = require("./config/db");
+const createCorsOptions = require("./config/cors");
+const { closeStorePools } = require("./services/storeDatabase");
 const syncOfflineSales = require("./sync/syncSales");
+const syncCustomers = require("./sync/syncCustomers");
+const syncExpenses = require("./sync/syncExpenses");
 const syncOfflineLogos = require("./sync/syncOfflineLogos");
 const { syncPendingItems } = require("./sync/syncPendingItems");
+const auditActivity = require("./middleware/auditActivity");
 
 /* =====================================================
    🧠 MODE DETECTION
@@ -39,51 +44,48 @@ process.env.APP_DATA = APP_DATA;
 ===================================================== */
 const app = express();
 
-const configuredOrigins = (process.env.CLIENT_ORIGIN || (isElectron ? "http://localhost:5173" : ""))
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-
 /* =====================================================
    MIDDLEWARE
 ===================================================== */
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin || configuredOrigins.includes(origin) || (isElectron && origin === "null")) {
-        return callback(null, true);
-      }
-      return callback(null, false);
-    },
-    credentials: true,
-  })
-);
+app.use(cors(createCorsOptions({ isElectron })));
 
-app.use(express.json({ limit: "20mb" }));
-app.use(express.urlencoded({ extended: true }));
+app.use(helmet());
 
 app.use(
   morgan(process.env.NODE_ENV === "production" ? "combined" : "dev")
 );
 
 if (!isElectron) {
-  app.use(helmet());
   app.use(
     rateLimit({
       windowMs: 15 * 60 * 1000,
-      max: 500
+      max: 500,
+      standardHeaders: true,
+      legacyHeaders: false,
     })
   );
 }
+
+// Payment routes parse their own bodies to preserve raw webhook payloads.
+app.use("/api/payments", auditActivity);
+app.use("/api/payments", require("./routes/paymentRoutes"));
+
+app.use(express.json({ limit: "20mb" }));
+app.use(express.urlencoded({ extended: true }));
+app.use(auditActivity);
 
 /* =====================================================
    ROUTES
 ===================================================== */
 app.use("/api/auth", require("./routes/authRoutes"));
+app.use("/api/public/auth-experience", require("./routes/authExperienceRoutes"));
 app.use("/api/users", require("./routes/userRoutes"));
 app.use("/api/upload", require("./routes/upload"));
 app.use("/api/items", require("./routes/inventoryRoutes"));
 app.use("/api/sales", require("./routes/salesRoutes"));
+app.use("/api/customers", require("./routes/customerRoutes"));
+app.use("/api/integrations", require("./routes/integrationRoutes"));
+app.use("/api/activity", require("./routes/activityRoutes"));
 app.use("/api/employees", require("./routes/employeeRoutes"));
 app.use("/api/expenses", require("./routes/expenseRoutes"));
 app.use("/api/reports", require("./routes/reportRoutes"));
@@ -94,6 +96,7 @@ app.use("/api/settings", require("./routes/settingsRoutes"));
 app.use("/api/keys", require("./routes/keyRoutes"));
 app.use("/api/backup", require("./routes/backupRoutes"));
 app.use("/api/admin", require("./routes/adminRoutes"));
+app.use("/api/super-admin", require("./routes/superAdminRoutes"));
 
 /* =====================================================
    ❤️ HEALTH CHECK
@@ -101,11 +104,8 @@ app.use("/api/admin", require("./routes/adminRoutes"));
 app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
-    mode: isElectron ? "Electron" : "Web",
+    mode: isElectron ? "desktop" : "web",
     postgres: dbStatus(),
-    uptime: process.uptime(),
-    appData: APP_DATA,
-    time: new Date().toISOString()
   });
 });
 
@@ -114,9 +114,16 @@ app.get("/api/health", (_req, res) => {
 ===================================================== */
 app.use((err, _req, res, _next) => {
   console.error("❌ Unhandled error:", err.stack || err);
-  res.status(err.statusCode || 500).json({
+  const statusCode = Number.isInteger(err.statusCode) &&
+    err.statusCode >= 400 &&
+    err.statusCode < 600
+    ? err.statusCode
+    : 500;
+  res.status(statusCode).json({
     success: false,
-    message: err.message || "Internal Server Error"
+    message: statusCode >= 500
+      ? "Internal Server Error"
+      : err.message || "Internal Server Error"
   });
 });
 
@@ -129,6 +136,51 @@ const HOST = isElectron ? "127.0.0.1" : "0.0.0.0";
 let server;
 let syncInterval;
 let auxSyncInterval;
+let shuttingDown = false;
+let salesSyncPromise = null;
+let auxSyncPromise = null;
+
+function runSalesSync() {
+  if (shuttingDown || salesSyncPromise) return salesSyncPromise;
+  salesSyncPromise = Promise.resolve()
+    .then(() => syncOfflineSales())
+    .catch((error) => {
+      console.error("⚠️ Sales background sync failed:", error instanceof Error ? error.message : String(error));
+    })
+    .finally(() => {
+      salesSyncPromise = null;
+    });
+  return salesSyncPromise;
+}
+
+function runAuxSync() {
+  if (shuttingDown || auxSyncPromise) return auxSyncPromise;
+  const workers = [
+    ["offline logo", syncOfflineLogos],
+    ["inventory", syncPendingItems],
+    ["customer", syncCustomers],
+    ["expense and supplier payment", syncExpenses],
+  ];
+  auxSyncPromise = Promise.allSettled(
+    workers.map(([, worker]) => Promise.resolve().then(() => worker()))
+  ).then((results) => {
+    for (let index = 0; index < results.length; index += 1) {
+      const result = results[index];
+      if (result.status === "rejected") {
+        const message = result.reason instanceof Error
+          ? result.reason.message
+          : String(result.reason);
+        console.error(
+          `⚠️ ${workers[index][0]} background sync failed:`,
+          message
+        );
+      }
+    }
+  }).finally(() => {
+    auxSyncPromise = null;
+  });
+  return auxSyncPromise;
+}
 
 function start() {
   console.log("🧠 Mode:", isElectron ? "Electron" : "Web");
@@ -144,33 +196,30 @@ function start() {
 
   server.on("error", err => {
     console.error("❌ Server failed to bind:", err);
+    if (!server.listening) {
+      process.exitCode = 1;
+      shutdown();
+    }
   });
 
   // ✅ CONNECT DB IN BACKGROUND (NEVER BLOCK)
   setImmediate(async () => {
+    if (shuttingDown) return;
     try {
       console.log("🔄 Connecting database...");
       await connectDB();
       console.log("✅ Database connection completed");
+      if (!shuttingDown) {
+        void runSalesSync();
+        void runAuxSync();
+      }
     } catch (err) {
       console.error("⚠️ DB connection failed. Running SQLite only.", err.message);
     }
   });
 
-  // ✅ SAFE BACKGROUND SYNC (CAN’T CRASH SERVER)
-  auxSyncInterval = setInterval(() => {
-    try {
-      syncOfflineLogos();
-      syncPendingItems();
-    } catch (err) {
-      console.error("⚠️ Background sync error:", err.message);
-    }
-  }, 30_000);
-
-  syncOfflineSales().catch(() => {});
-  syncInterval = setInterval(() => {
-    syncOfflineSales().catch(() => {});
-  }, 60_000);
+  auxSyncInterval = setInterval(() => void runAuxSync(), 30_000);
+  syncInterval = setInterval(() => void runSalesSync(), 60_000);
 }
 
 start();
@@ -181,19 +230,33 @@ start();
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
-function shutdown() {
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log("🛑 Shutting down backend...");
 
   if (syncInterval) clearInterval(syncInterval);
   if (auxSyncInterval) clearInterval(auxSyncInterval);
 
-  if (server) {
-    server.close(() => {
-      console.log("✅ Backend stopped cleanly");
-      process.exit(0);
-    });
-  } else {
-    process.exit(0);
+  try {
+    if (server?.listening) {
+      await new Promise((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+    }
+    await Promise.allSettled(
+      [salesSyncPromise, auxSyncPromise].filter(Boolean)
+    );
+    try {
+      await closeStorePools();
+    } finally {
+      await closeDB();
+    }
+    console.log("✅ Backend stopped cleanly");
+    process.exit(process.exitCode || 0);
+  } catch (error) {
+    console.error("❌ Backend shutdown failed:", error.message);
+    process.exit(1);
   }
 }
 

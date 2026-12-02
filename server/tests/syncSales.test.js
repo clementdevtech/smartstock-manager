@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const syncOfflineSales = require("../sync/syncSales");
 
-function makeStore() {
+function makeStore(overrides = {}) {
   const sale = {
     id: 1,
     saleId: "f6773c27-5a16-4bda-a91d-67b2bb8179cb",
@@ -20,6 +20,7 @@ function makeStore() {
     paymentStatus: "paid",
     amountPaid: 30,
     customerName: "Walk-in Customer",
+    customerId: "customer-1",
     cashierId: "cashier-1",
     adminId: "admin-1",
     storeId: "store-1",
@@ -27,12 +28,18 @@ function makeStore() {
     deleted: 0,
     retryCount: 0,
     syncStatus: "pending",
+    ...overrides,
   };
 
   return {
     sale,
     database: {
-      all() {
+      all(sql) {
+        if (sql?.includes("paymentStatus = 'pending'")) {
+          return sale.paymentStatus === "pending"
+            ? [{ id: sale.id, saleId: sale.saleId, adminId: sale.adminId, storeId: sale.storeId }]
+            : [];
+        }
         return sale.syncStatus === "pending" && sale.retryCount < 5 ? [{ ...sale }] : [];
       },
       run(sql, params) {
@@ -40,6 +47,9 @@ function makeStore() {
           sale.syncStatus = "synced";
           sale.retryCount = 0;
           sale.postgresId = sale.saleId;
+        } else if (sql.includes("SET paymentStatus = ?")) {
+          sale.paymentStatus = params[0];
+          sale.amountPaid = params[1];
         } else {
           sale.retryCount = params[0];
           sale.syncStatus = params[1];
@@ -61,6 +71,8 @@ test("offline sales sync once after reconnect, including a lost cloud response",
       return { rows: [{ ok: 1 }] };
     }
     if (sql.includes("CREATE TABLE IF NOT EXISTS smartstock_sales")) return { rows: [] };
+    if (sql.includes("ALTER TABLE smartstock_sales")) return { rows: [] };
+    if (sql.includes("WHERE sale_id = ANY($1)")) return { rows: [] };
     if (sql.includes("INSERT INTO smartstock_sales")) {
       if (!cloudSales.has(params[0])) cloudSales.set(params[0], params);
       if (loseNextResponse) {
@@ -88,4 +100,66 @@ test("offline sales sync once after reconnect, including a lost cloud response",
   assert.equal(sale.postgresId, sale.saleId);
   assert.equal(cloudSales.size, 1);
   assert.equal(cloudSales.get(sale.saleId)[0], sale.saleId);
+  assert.equal(cloudSales.get(sale.saleId)[15], sale.customerId);
+});
+
+test("settled online payment status syncs back to the local sale", async () => {
+  const { sale, database } = makeStore({
+    paymentStatus: "pending",
+    amountPaid: 0,
+    syncStatus: "synced",
+  });
+  let online = false;
+  const queryFn = async (sql) => {
+    if (sql === "SELECT 1") {
+      if (!online) throw new Error("offline");
+      return { rows: [{ ok: 1 }] };
+    }
+    if (sql.includes("CREATE TABLE IF NOT EXISTS smartstock_sales")) return { rows: [] };
+    if (sql.includes("ALTER TABLE smartstock_sales")) return { rows: [] };
+    if (sql.includes("WHERE sale_id = ANY($1)")) {
+      return {
+        rows: [{
+          sale_id: sale.saleId,
+          payment_status: "paid",
+          amount_paid: "30",
+          admin_id: sale.adminId,
+          store_id: sale.storeId,
+        }],
+      };
+    }
+    throw new Error(`Unexpected query: ${sql}`);
+  };
+
+  await syncOfflineSales({ database, queryFn });
+  assert.equal(sale.paymentStatus, "pending");
+  online = true;
+  await syncOfflineSales({ database, queryFn });
+  assert.equal(sale.paymentStatus, "paid");
+  assert.equal(sale.amountPaid, 30);
+});
+
+test("offline sale uploads use the owning store database", async () => {
+  const { sale, database } = makeStore();
+  const controlStatements = [];
+  const tenantStatements = [];
+  const queryFn = async (sql) => {
+    controlStatements.push(sql);
+    if (sql === "SELECT 1") return { rows: [{ ok: 1 }] };
+    if (/^\s*(CREATE|ALTER)\s/i.test(sql)) return { rows: [] };
+    throw new Error(`Unexpected control-plane query: ${sql}`);
+  };
+  const tenantQueryFn = async (adminId, storeId, sql) => {
+    tenantStatements.push({ adminId, storeId, sql });
+    return { rows: [] };
+  };
+
+  await syncOfflineSales({ database, queryFn, tenantQueryFn });
+
+  assert.equal(sale.syncStatus, "synced");
+  assert.equal(tenantStatements.length, 1);
+  assert.equal(tenantStatements[0].adminId, "admin-1");
+  assert.equal(tenantStatements[0].storeId, "store-1");
+  assert.match(tenantStatements[0].sql, /INSERT INTO smartstock_sales/);
+  assert.equal(controlStatements.some((sql) => sql.includes("INSERT INTO smartstock_sales")), false);
 });

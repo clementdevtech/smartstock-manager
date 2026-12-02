@@ -1,16 +1,19 @@
-import React, { Suspense, lazy, useContext } from "react";
+import React, { Suspense, lazy, useContext, useEffect } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { CircleHelp } from "lucide-react";
+import BrandMark from "./components/BrandMark";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import AdminRoute from "./components/AdminRoute";
-import ProtectedRoute from "./components/ProtectedRoute";
+import SuperAdminRoute from "./components/SuperAdminRoute";
 import OnboardingGuide from "./components/OnboardingGuide";
+import MobileAppPrompt from "./components/MobileAppPrompt";
 import { AuthProvider, AuthContext } from "./context/AuthContext";
 import { ToastProvider } from "@/components/ui/toast";
 import { Toaster } from "./components/ui/toaster";
 import { BusinessProvider } from "./context/BusinessContext";
 import { pageGuides } from "./lib/pageGuides";
+import { api } from "./utils/api";
+import { getStaffHomePath } from "./config/staffAccess";
 
 /* ⚡ Lazy-loaded pages */
 const Dashboard = lazy(() => import("./pages/Dashboard"));
@@ -21,6 +24,10 @@ const Reports = lazy(() => import("./pages/Reports"));
 const Backup = lazy(() => import("./pages/Backup"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Operations = lazy(() => import("./pages/Operations"));
+const Customers = lazy(() => import("./pages/Customers"));
+const Payments = lazy(() => import("./pages/Payments"));
+const SuperAdmin = lazy(() => import("./pages/SuperAdmin"));
+const Activity = lazy(() => import("./pages/Activity"));
 const Login = lazy(() => import("./pages/Login"));
 const Register = lazy(() => import("./pages/Register"));
 
@@ -30,26 +37,102 @@ const VerifyResetCode = lazy(() => import("./pages/verify"));
 const ResetPassword = lazy(() => import("./pages/change-password"));
 
 /* 🌀 Loading screen */
-const LoadingScreen = () => (
-  <div className="flex items-center justify-center min-h-screen">
-    <div className="animate-spin rounded-full h-10 w-10 border-t-2 border-b-2 border-blue-600"></div>
-    <p className="ml-3 text-gray-600 dark:text-gray-300 font-medium">
-      Loading...
-    </p>
-  </div>
-);
+function LoadingBlock({ className = "" }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`animate-pulse rounded-xl bg-slate-200 motion-reduce:animate-none dark:bg-slate-800 ${className}`}
+    />
+  );
+}
+
+function LoadingScreen({ authPage = false }) {
+  if (authPage) {
+    return (
+      <div
+        role="status"
+        aria-label="Loading sign-in page"
+        aria-busy="true"
+        className="grid min-h-[calc(100vh-4rem)] overflow-hidden rounded-3xl bg-white shadow-xl ring-1 ring-slate-200 dark:bg-slate-950 dark:ring-slate-800 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]"
+      >
+        <div className="flex min-h-64 flex-col justify-between bg-slate-950 p-7 sm:p-10">
+          <div className="flex items-center gap-3">
+            <BrandMark alt="" className="h-11 w-11" />
+            <span className="text-sm font-bold text-white">SmartStock</span>
+          </div>
+          <div className="max-w-lg space-y-4 py-8">
+            <LoadingBlock className="h-6 w-40 rounded-full bg-slate-700" />
+            <LoadingBlock className="h-10 w-4/5 bg-slate-700" />
+            <LoadingBlock className="h-4 w-full bg-slate-700" />
+            <LoadingBlock className="h-4 w-3/4 bg-slate-700" />
+          </div>
+          <LoadingBlock className="h-3 w-56 bg-slate-700" />
+        </div>
+        <div className="flex items-center justify-center p-5 sm:p-8">
+          <div className="w-full max-w-md space-y-5 rounded-3xl border border-slate-200 p-6 dark:border-slate-800 sm:p-8">
+            <LoadingBlock className="mx-auto h-8 w-40" />
+            <LoadingBlock className="mx-auto h-4 w-56 max-w-full" />
+            <LoadingBlock className="h-12 w-full" />
+            <LoadingBlock className="h-12 w-full" />
+            <LoadingBlock className="h-12 w-full" />
+            <p className="text-center text-sm text-slate-500 dark:text-slate-400">
+              Loading sign-in page…
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div role="status" aria-label="Loading workspace" aria-busy="true" className="space-y-6">
+      <div className="flex items-center gap-3">
+        <BrandMark alt="" className="h-10 w-10" />
+        <span className="text-sm font-semibold">SmartStock</span>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-2">
+          <LoadingBlock className="h-7 w-48 max-w-full" />
+          <LoadingBlock className="h-4 w-72 max-w-full" />
+        </div>
+        <LoadingBlock className="h-10 w-32" />
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {Array.from({ length: 4 }, (_, index) => (
+          <div key={index} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <LoadingBlock className="h-4 w-28" />
+            <LoadingBlock className="h-8 w-36 max-w-full" />
+            <LoadingBlock className="h-3 w-24" />
+          </div>
+        ))}
+      </div>
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(18rem,1fr)]">
+        <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <LoadingBlock className="h-5 w-40" />
+          <LoadingBlock className="h-64 w-full" />
+        </div>
+        <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <LoadingBlock className="h-5 w-36" />
+          {Array.from({ length: 4 }, (_, index) => (
+            <LoadingBlock key={index} className="h-12 w-full" />
+          ))}
+        </div>
+      </div>
+      <p className="text-center text-sm text-slate-500 dark:text-slate-400">
+        Loading your workspace…
+      </p>
+    </div>
+  );
+}
 
 function AppContent() {
   const { user, loading } = useContext(AuthContext);
   const location = useLocation();
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState(
+    () => localStorage.getItem("sidebarCollapsed") === "true"
+  );
 
   const currentPath = location.pathname;
-  const guide = Object.values(pageGuides).find((item) => {
-    const routePath = `/${item.pageKey}`;
-    return currentPath === routePath || currentPath.startsWith(`${routePath}/`);
-  });
-
-  /* 🧱 Hide layout on auth-related pages */
   const authPages = [
     "/login",
     "/register",
@@ -58,68 +141,131 @@ function AppContent() {
     "/reset-password",
   ];
 
-  /* 📖 Reopen the current page guide (used by the Help buttons) */
-  const reopenGuide = () =>
-    window.dispatchEvent(new Event("smartstock:open-guide"));
-
   const hideLayout = authPages.some((path) =>
     currentPath.startsWith(path)
   );
+  const guide = hideLayout
+    ? null
+    : Object.values(pageGuides).find((item) => {
+        const routePath = `/${item.pageKey}`;
+        return currentPath === routePath || currentPath.startsWith(`${routePath}/`);
+      });
 
-  /* ⛔ WAIT until auth state is resolved */
-  if (loading) return <LoadingScreen />;
+  useEffect(() => {
+    if (!user?.id || !user?.storeId) return undefined;
+    const surface = currentPath.startsWith("/pos")
+      ? "point-of-sale"
+      : currentPath.startsWith("/inventory")
+        ? "inventory"
+        : currentPath.startsWith("/sales")
+          ? "sales"
+          : currentPath.startsWith("/customers")
+            ? "customers"
+            : currentPath.startsWith("/settings")
+              ? "settings"
+              : currentPath.startsWith("/dashboard")
+                ? "dashboard"
+                : "other";
+    const sendHeartbeat = () => {
+      api("/api/activity/heartbeat", "POST", { surface }).catch((error) => {
+        console.warn("Platform activity sync unavailable:", error.message);
+      });
+    };
+
+    sendHeartbeat();
+    const timer = window.setInterval(sendHeartbeat, 30_000);
+    return () => window.clearInterval(timer);
+  }, [user?.id, user?.storeId, currentPath]);
+
+  const isSuperAdmin = user?.role?.toLowerCase() === "superadmin";
+  const isEmployee = ["employee", "user"].includes(user?.role?.toLowerCase());
+
+  useEffect(() => {
+    localStorage.setItem("sidebarCollapsed", String(sidebarCollapsed));
+  }, [sidebarCollapsed]);
 
   return (
-    <div className="flex flex-col min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-800 dark:text-gray-100">
-      {!hideLayout && <Navbar />}
+    <div className="min-h-screen min-w-0 bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {!hideLayout && (
+        <Navbar
+          collapsed={sidebarCollapsed}
+          onCollapsedChange={setSidebarCollapsed}
+        />
+      )}
 
-      <main className="flex-grow p-4 md:p-6 lg:p-8">
-        <Suspense fallback={<LoadingScreen />}>
-          {guide && (
-            <>
-              <OnboardingGuide
-                key={guide.pageKey}
-                pageKey={guide.pageKey}
-                steps={guide.steps}
-                nextPage={guide.nextPage}
-                nextPageLabel={guide.nextPageLabel}
-                title={guide.title}
+      <div className={`${hideLayout ? "" : "app-shell-content"} flex min-h-screen min-w-0 flex-col ${hideLayout ? "" : sidebarCollapsed ? "lg:pl-20" : "lg:pl-72"}`}>
+        {!hideLayout && !isEmployee && (
+          <header className="hidden border-b border-slate-200 bg-white/90 backdrop-blur dark:border-slate-800 dark:bg-slate-950/90 lg:sticky lg:top-0 lg:z-30 lg:block">
+            <div className="mx-auto flex min-h-16 w-full max-w-[1600px] items-center justify-between gap-4 px-4 py-2 sm:px-6 lg:px-8">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
+                  {isSuperAdmin ? "Platform console" : "Store workspace"}
+                </p>
+                <p className="truncate text-sm font-semibold">
+                  {user?.storeName || user?.email || "Business operations"}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span
+                  className={`hidden rounded-full px-3 py-1.5 text-xs font-semibold sm:inline-flex ${
+                    isSuperAdmin
+                      ? "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200"
+                      : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+                  }`}
+                >
+                  {isSuperAdmin ? "Superadmin" : user?.role || "User"}
+                </span>
+                <span className="hidden max-w-48 truncate text-sm text-slate-500 dark:text-slate-400 md:block">
+                  {user?.email}
+                </span>
+              </div>
+            </div>
+          </header>
+        )}
+
+        <main
+          className={`app-main min-w-0 w-full flex-1 ${
+            hideLayout
+              ? "p-4 md:p-6 lg:p-8"
+              : "mx-auto max-w-[1600px] px-3 py-4 sm:px-6 sm:py-6 lg:px-8"
+          }`}
+        >
+          {loading ? (
+            <LoadingScreen authPage={hideLayout} />
+          ) : (
+            <Suspense fallback={<LoadingScreen authPage={hideLayout} />}>
+              {guide && (
+                <OnboardingGuide
+                  key={guide.pageKey}
+                  pageKey={guide.pageKey}
+                  steps={guide.steps}
+                  nextPage={guide.nextPage}
+                  nextPageLabel={guide.nextPageLabel}
+                  title={guide.title}
+                />
+              )}
+
+              <Routes>
+              <Route
+                path="/"
+                element={
+                  !user
+                    ? <Navigate to="/register" replace />
+                    : isSuperAdmin
+                      ? <Navigate to="/super-admin" replace />
+                      : user.role?.toLowerCase() === "admin"
+                        ? <Navigate to="/dashboard" replace />
+                        : <Navigate to={getStaffHomePath(user)} replace />
+                }
               />
-
-              {/* 📖 Re-launch button - the guide is always one click away */}
-              <button
-                type="button"
-                onClick={reopenGuide}
-                title="Reopen this page's guided tour"
-                aria-label="Reopen guided tour"
-                className="fixed bottom-4 left-4 z-[75] flex items-center gap-2 rounded-full bg-slate-900/90 px-4 py-2 text-sm font-medium text-white shadow-lg transition hover:bg-slate-700 dark:bg-white/90 dark:text-slate-900 dark:hover:bg-white"
-              >
-                <CircleHelp size={16} />
-                Guide
-              </button>
-            </>
-          )}
-
-          <Routes>
-            {/* 🔁 ROOT ROUTE */}
-            <Route
-              path="/"
-              element={
-                !user
-                  ? <Navigate to="/register" replace />
-                  : user.role === "admin"
-                  ? <Navigate to="/dashboard" replace />
-                  : <Navigate to="/login" replace />
-              }
-            />
 
             {/* 🧾 POS — All authenticated users */}
             <Route
               path="/pos"
               element={
-                <ProtectedRoute>
+                <AdminRoute permission="pos">
                   <POS />
-                </ProtectedRoute>
+                </AdminRoute>
               }
             />
 
@@ -127,7 +273,7 @@ function AppContent() {
             <Route
               path="/dashboard"
               element={
-                <AdminRoute>
+                <AdminRoute permission="dashboard">
                   <Dashboard />
                 </AdminRoute>
               }
@@ -137,7 +283,7 @@ function AppContent() {
             <Route
               path="/inventory"
               element={
-                <AdminRoute>
+                <AdminRoute permission="inventory">
                   <Inventory />
                 </AdminRoute>
               }
@@ -146,7 +292,7 @@ function AppContent() {
             <Route
               path="/sales"
               element={
-                <AdminRoute>
+                <AdminRoute permission="sales">
                   <Sales />
                 </AdminRoute>
               }
@@ -155,7 +301,7 @@ function AppContent() {
             <Route
               path="/reports"
               element={
-                <AdminRoute>
+                <AdminRoute permission="reports">
                   <Reports />
                 </AdminRoute>
               }
@@ -182,8 +328,44 @@ function AppContent() {
             <Route
               path="/operations"
               element={
-                <AdminRoute>
+                <AdminRoute permission="operations">
                   <Operations />
+                </AdminRoute>
+              }
+            />
+
+            <Route
+              path="/payments"
+              element={
+                <AdminRoute permission="payments">
+                  <Payments />
+                </AdminRoute>
+              }
+            />
+
+            <Route
+              path="/customers"
+              element={
+                <AdminRoute permission="customers">
+                  <Customers />
+                </AdminRoute>
+              }
+            />
+
+            <Route
+              path="/super-admin/*"
+              element={
+                <SuperAdminRoute>
+                  <SuperAdmin />
+                </SuperAdminRoute>
+              }
+            />
+
+            <Route
+              path="/activity"
+              element={
+                <AdminRoute permission="activity">
+                  <Activity />
                 </AdminRoute>
               }
             />
@@ -197,23 +379,26 @@ function AppContent() {
             <Route path="/verify-reset-code" element={<VerifyResetCode />} />
             <Route path="/reset-password/:token" element={<ResetPassword />} />
 
-            {/* ✅ FINAL FALLBACK (CRITICAL FIX) */}
-            <Route
-              path="*"
-              element={
-                !user
-                  ? <Navigate to="/register" replace />
-                  : user.role === "admin"
-                  ? <Navigate to="/dashboard" replace />
-                  : <Navigate to="/login" replace />
-              }
-            />
+              <Route
+                path="*"
+                element={
+                  !user
+                    ? <Navigate to="/register" replace />
+                    : isSuperAdmin
+                      ? <Navigate to="/super-admin" replace />
+                      : user.role?.toLowerCase() === "admin"
+                        ? <Navigate to="/dashboard" replace />
+                        : <Navigate to={getStaffHomePath(user)} replace />
+                }
+              />
+              </Routes>
+            </Suspense>
+          )}
+        </main>
 
-          </Routes>
-        </Suspense>
-      </main>
-
-      {!hideLayout && <Footer />}
+        {!hideLayout && <Footer />}
+      </div>
+      <MobileAppPrompt user={user} />
     </div>
   );
 }

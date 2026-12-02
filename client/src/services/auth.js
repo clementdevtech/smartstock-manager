@@ -1,4 +1,4 @@
-import { api } from "../utils/api";
+import { api, apiUrl } from "../utils/api";
 
 // ✔ Send verification email
 export const sendVerificationEmail = async (email) => {
@@ -35,8 +35,7 @@ export const uploadLogo = async (file) => {
   const form = new FormData();
   form.append("file", file);
 
-  const API_BASE = import.meta.env.VITE_API_URL;
-  const res = await fetch(`${API_BASE}/api/upload/logo`, {
+  const res = await fetch(apiUrl("/api/upload/logo"), {
     method: "POST",
     body: form,
   });

@@ -1,6 +1,7 @@
-const { app, BrowserWindow, ipcMain, Menu, session } = require("electron");
+const { app, BrowserWindow, ipcMain, Menu, session, shell } = require("electron");
 const path = require("path");
 const http = require("http");
+const crypto = require("crypto");
 const { autoUpdater } = require("electron-updater");
 const log = require("electron-log");
 const { spawn } = require("child_process");
@@ -9,6 +10,10 @@ const Store = require("electron-store").default;
 const secureStore = require("./secureStore");
 
 const isDev = !app.isPackaged;
+
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.smartstock.pos");
+}
 
 /* ======================================================
    🔐 CONFIG
@@ -93,8 +98,8 @@ function buildMenu() {
 ====================================================== */
 function createSplash() {
   splashWindow = new BrowserWindow({
-    width: 540,
-    height: 420,
+    width: 960,
+    height: 540,
     frame: false,
     transparent: true,
     resizable: false,
@@ -107,6 +112,46 @@ function createSplash() {
   });
 
   splashWindow.loadFile(path.join(__dirname, "splash.html"));
+}
+
+function getSplashPreference() {
+  const cachedPreference = appStore.get("splashEnabled", true) !== false;
+
+  return new Promise((resolve) => {
+    const request = http.get(
+      `http://127.0.0.1:${BACKEND_PORT}/api/public/auth-experience`,
+      (response) => {
+        if (response.statusCode !== 200) {
+          response.resume();
+          log.warn("Splash preference request returned:", response.statusCode);
+          resolve(cachedPreference);
+          return;
+        }
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk) => {
+          body += chunk;
+        });
+        response.on("end", () => {
+          try {
+            const content = JSON.parse(body);
+            resolve(typeof content.showSplash === "boolean"
+              ? content.showSplash
+              : cachedPreference);
+          } catch (error) {
+            log.warn("Could not read splash preference:", error.message);
+            resolve(cachedPreference);
+          }
+        });
+      }
+    );
+
+    request.setTimeout(3000, () => request.destroy(new Error("Splash preference request timed out")));
+    request.on("error", (error) => {
+      log.warn("Could not load splash preference; using the saved setting:", error.message);
+      resolve(cachedPreference);
+    });
+  });
 }
 
 function sendSplash(data) {
@@ -331,7 +376,10 @@ async function startBackend() {
     PORT: String(BACKEND_PORT),
     APP_DATA: process.env.SMARTSTOCK_APP_DATA || process.env.APP_DATA || app.getPath("userData"),
     ELECTRON_RUN: "true",
-    SMARTSTOCK_JWT_SECRET: secureConfig.SMARTSTOCK_JWT_SECRET || process.env.SMARTSTOCK_JWT_SECRET,
+    SMARTSTOCK_JWT_SECRET: secureConfig.SMARTSTOCK_JWT_SECRET
+      || process.env.SMARTSTOCK_JWT_SECRET
+      || process.env.JWT_SECRET
+      || (isDev ? crypto.randomBytes(48).toString("base64url") : undefined),
     SMARTSTOCK_DATABASE_URL: secureConfig.SMARTSTOCK_DATABASE_URL || process.env.SMARTSTOCK_DATABASE_URL,
     SMARTSTOCK_CLIENT_ORIGIN: secureConfig.SMARTSTOCK_CLIENT_ORIGIN || process.env.SMARTSTOCK_CLIENT_ORIGIN,
     SMARTSTOCK_CLOUDINARY_CLOUD_NAME: secureConfig.SMARTSTOCK_CLOUDINARY_CLOUD_NAME || process.env.SMARTSTOCK_CLOUDINARY_CLOUD_NAME,
@@ -346,6 +394,7 @@ async function startBackend() {
     ZOHO_REFRESH_TOKEN: secureConfig.ZOHO_REFRESH_TOKEN || process.env.ZOHO_REFRESH_TOKEN,
     SMARTSTOCK_POSTGRES_ONLINE: secureConfig.SMARTSTOCK_POSTGRES_ONLINE || process.env.SMARTSTOCK_POSTGRES_ONLINE,
     SMARTSTOCK_PGSSL: secureConfig.SMARTSTOCK_PGSSL || process.env.SMARTSTOCK_PGSSL,
+    SMARTSTOCK_PGSSL_CA: secureConfig.SMARTSTOCK_PGSSL_CA || process.env.SMARTSTOCK_PGSSL_CA,
     SMARTSTOCK_PGSSL_REJECT_UNAUTHORIZED: secureConfig.SMARTSTOCK_PGSSL_REJECT_UNAUTHORIZED || process.env.SMARTSTOCK_PGSSL_REJECT_UNAUTHORIZED,
   };
 
@@ -409,13 +458,21 @@ app.whenReady().then(async () => {
   }
 
   buildMenu();
-  createSplash();
+  if (appStore.get("splashEnabled", true) !== false) createSplash();
 
   sendSplash({ status: "Launching SmartStock…", progress: 5 });
 
   if (!isDev) startUpdateCheck();
 
   await startBackend();
+
+  const splashEnabled = await getSplashPreference();
+  appStore.set("splashEnabled", splashEnabled);
+  if (splashEnabled && (!splashWindow || splashWindow.isDestroyed())) {
+    createSplash();
+  } else if (!splashEnabled && splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.close();
+  }
 
   sendSplash({ status: "Loading interface…", progress: 90 });
 
@@ -435,6 +492,48 @@ ipcMain.on("install-update", () => {
 ipcMain.handle("check-for-updates", () => {
   createUpdateWindow();
   startUpdateCheck();
+});
+
+ipcMain.handle("set-splash-enabled", (_event, enabled) => {
+  if (typeof enabled !== "boolean") {
+    throw new TypeError("Splash setting must be a boolean");
+  }
+  appStore.set("splashEnabled", enabled);
+  return { enabled };
+});
+
+ipcMain.handle("open-payment-url", async (_event, target) => {
+  let url;
+  try {
+    url = new URL(String(target));
+  } catch {
+    throw new Error("Invalid payment checkout URL");
+  }
+  const allowedDomains = ["stripe.com", "paystack.com", "pesapal.com"];
+  const allowedHost = allowedDomains.some(
+    (domain) => url.hostname === domain || url.hostname.endsWith(`.${domain}`)
+  );
+  if (url.protocol !== "https:" || !allowedHost || url.username || url.password) {
+    throw new Error("Payment checkout URL is not from a trusted provider");
+  }
+  await shell.openExternal(url.toString());
+  return { opened: true };
+});
+
+ipcMain.handle("open-mobile-download-url", async (_event, target) => {
+  let url;
+  try {
+    url = new URL(String(target));
+  } catch {
+    throw new Error("Invalid mobile app download URL");
+  }
+  const allowedHosts = ["github.com", "objects.githubusercontent.com", "play.google.com"];
+  if (url.protocol !== "https:" || !allowedHosts.includes(url.hostname) ||
+      url.username || url.password) {
+    throw new Error("Mobile app downloads must use an approved HTTPS host");
+  }
+  await shell.openExternal(url.toString());
+  return { opened: true };
 });
 
 /* ======================================================

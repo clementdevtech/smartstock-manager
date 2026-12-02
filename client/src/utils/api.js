@@ -1,6 +1,10 @@
-const API_BASE = window.electronAPI?.isDesktop
+const configuredApiBase = import.meta.env.VITE_API_URL || "";
+export const API_BASE = window.electronAPI?.isDesktop
   ? "http://127.0.0.1:3333"
-  : import.meta.env.VITE_API_URL || "";
+  : configuredApiBase.replace(/\/+$/, "");
+
+export const apiUrl = (url) =>
+  `${API_BASE}${String(url).startsWith("/") ? url : `/${url}`}`;
 
 export const api = async (url, method = "GET", body) => {
   const token =
@@ -10,7 +14,7 @@ export const api = async (url, method = "GET", body) => {
 
   // 🌐 NETWORK CHECK
   try {
-    res = await fetch(`${API_BASE}${url}`, {
+    res = await fetch(apiUrl(url), {
       method,
       headers: {
         "Content-Type": "application/json",
@@ -18,8 +22,12 @@ export const api = async (url, method = "GET", body) => {
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-  } catch {
-    throw new Error("SmartStock server is unreachable. Your data was not submitted; retry when the server is available.");
+  } catch (error) {
+    const apiAddress = API_BASE || "no API URL is configured";
+    throw new Error(
+      `Could not connect to ${apiAddress}. Check the device's internet connection, API availability, and server CORS configuration. Your data was not submitted.`,
+      { cause: error },
+    );
   }
 
   const text = await res.text();
@@ -50,7 +58,7 @@ export const sendScan = async (code,data={}) => {
 
   try{
 
-    await fetch("/api/scans",{
+    await fetch(apiUrl("/api/scans"),{
       method:"POST",
       headers:{
         "Content-Type":"application/json"

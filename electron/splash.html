@@ -3,15 +3,18 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta
+  http-equiv="Content-Security-Policy"
+  content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:3333; media-src 'self' data: blob: http://127.0.0.1:3333; connect-src 'self' http://127.0.0.1:3333; object-src 'none'; base-uri 'none'; form-action 'none'"
+/>
 <title>SmartStock POS - Loading</title>
 
 <style>
 :root{
-  --bg:#0f1115;
-  --card:rgba(255,255,255,0.06);
-  --border:rgba(255,255,255,0.10);
-  --text:rgba(255,255,255,0.92);
-  --muted:rgba(255,255,255,0.65);
+  --bg:#0b1220;
+  --border:rgba(255,255,255,.1);
+  --text:#f8fafc;
+  --muted:#aab8ca;
   --accent:#22c55e;
   --accent2:#38bdf8;
 }
@@ -21,11 +24,7 @@
 html,body{
   width:100%;height:100%;margin:0;padding:0;
   font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;
-  background:
-  radial-gradient(circle at 20% 20%,rgba(34,197,94,.14),transparent 35%),
-  radial-gradient(circle at 80% 30%,rgba(56,189,248,.14),transparent 40%),
-  radial-gradient(circle at 40% 90%,rgba(255,255,255,.06),transparent 40%),
-  var(--bg);
+  background:transparent;
   color:var(--text);
   overflow:hidden;
 }
@@ -33,69 +32,111 @@ html,body{
 .wrap{
   width:100%;height:100%;
   display:flex;align-items:center;justify-content:center;
-  padding:18px;
+  padding:14px;
 }
 
 .card{
-  width:440px;max-width:95vw;
-  border-radius:18px;
-  background:var(--card);
+  width:min(960px,100%);
+  height:min(540px,100%);
+  display:grid;
+  grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);
+  border-radius:24px;
+  background:#111c2c;
   border:1px solid var(--border);
-  box-shadow:0 20px 60px rgba(0,0,0,.55);
-  padding:18px 18px 16px;
+  box-shadow:0 24px 70px rgba(0,0,0,.5);
+  overflow:hidden;
   backdrop-filter:blur(10px);
 }
 
-.top{display:flex;gap:12px;align-items:center;margin-bottom:14px}
-
-.logo{
-  width:52px;height:52px;border-radius:14px;
-  background:url("./icons/logo.png") center/cover no-repeat;
-  border:1px solid rgba(255,255,255,.10);
-  box-shadow:0 10px 20px rgba(0,0,0,.35);
-}
-
-.title h1{margin:0;font-size:18px;font-weight:700}
-.title p{margin:3px 0 0;font-size:13px;color:var(--muted)}
-
-.row{display:flex;justify-content:space-between;margin:10px 0 8px}
-
-.status{font-size:13px;font-weight:600}
-.eta{font-size:12px;color:var(--muted)}
-
-.progressBar{
-  width:100%;height:10px;border-radius:999px;
-  background:rgba(255,255,255,.08);
+.welcomePanel{
+  position:relative;
+  display:flex;
+  align-items:flex-end;
+  min-width:0;
+  padding:34px;
   overflow:hidden;
-  border:1px solid rgba(255,255,255,.10);
+  background:
+    radial-gradient(circle at 25% 15%,rgba(34,197,94,.28),transparent 42%),
+    linear-gradient(145deg,#102d2b,#0d1828 62%,#12243a);
 }
 
+.welcomeMedia{
+  position:absolute;inset:0;
+  width:100%;height:100%;
+  object-fit:cover;
+  opacity:.55;
+}
+
+.welcomeShade{
+  position:absolute;inset:0;
+  background:linear-gradient(180deg,rgba(5,12,20,.08),rgba(5,12,20,.86));
+}
+
+.welcomeCopy{position:relative;max-width:400px}
+.welcomeEyebrow{
+  margin:0 0 10px;
+  color:#a7f3d0;
+  font-size:11px;
+  font-weight:700;
+  letter-spacing:.16em;
+  text-transform:uppercase;
+}
+.welcomeTitle{margin:0;font-size:clamp(24px,3vw,34px);line-height:1.12;font-weight:750}
+.welcomeText{margin:12px 0 0;color:#d0dae7;font-size:13px;line-height:1.55}
+
+.progressPanel{
+  display:flex;
+  min-width:0;
+  flex-direction:column;
+  justify-content:center;
+  gap:20px;
+  padding:30px;
+  background:linear-gradient(155deg,#111c2c,#0d1726);
+}
+
+.top{display:flex;gap:12px;align-items:center}
+.logo{
+  width:44px;height:44px;flex:none;border-radius:14px;
+  background:url("./icons/logo.png") center/cover no-repeat;
+  border:1px solid rgba(255,255,255,.1);
+  box-shadow:0 8px 18px rgba(0,0,0,.3);
+}
+.title{min-width:0;flex:1}
+.title h1{margin:0;font-size:17px;font-weight:700}
+.title p{margin:4px 0 0;color:var(--muted);font-size:12px}
+.spinner{
+  width:20px;height:20px;flex:none;border-radius:50%;
+  border:2px solid rgba(255,255,255,.18);
+  border-top-color:rgba(255,255,255,.9);
+  animation:spin 1s linear infinite;
+}
+
+.statusRow{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.status{font-size:13px;font-weight:650}
+.eta{color:var(--muted);font-size:11px;text-align:right}
+.progressBar{
+  width:100%;height:9px;border-radius:999px;
+  background:rgba(255,255,255,.08);
+  border:1px solid rgba(255,255,255,.1);
+  overflow:hidden;
+}
 .progressFill{
-  width:6%;height:100%;
-  border-radius:999px;
+  width:6%;height:100%;border-radius:999px;
   background:linear-gradient(90deg,var(--accent),var(--accent2));
   transition:width .35s ease;
 }
 
 .logs{
-  margin-top:14px;border-radius:14px;
-  background:rgba(0,0,0,.22);
+  min-height:80px;height:100px;max-height:120px;
+  padding:12px;border-radius:14px;overflow:hidden;
+  background:rgba(0,0,0,.2);
   border:1px solid rgba(255,255,255,.08);
-  padding:10px;height:120px;overflow:hidden;
 }
-
-.logs pre{
-  margin:0;font-size:11.5px;line-height:1.35;
-  color:rgba(255,255,255,.80);
-  white-space:pre-wrap;
-}
-
+.logs pre{margin:0;color:rgba(255,255,255,.8);font-size:11px;line-height:1.45;white-space:pre-wrap}
 .updateSection{
-  margin-top:14px;
   text-align:center;
   display:none;
 }
-
 .installBtn{
   padding:10px 16px;
   border-radius:12px;
@@ -109,28 +150,21 @@ html,body{
 .installBtn:hover{
   box-shadow:0 6px 18px rgba(34,197,94,.4);
 }
-
-.ad{
-  margin-top:12px;padding:10px 12px;
-  border-radius:14px;
-  border:1px solid rgba(255,255,255,.10);
-  background:rgba(255,255,255,.04);
-  cursor:pointer;
-}
-
 .footer{
-  margin-top:12px;
   display:flex;justify-content:space-between;
-  font-size:11px;color:rgba(255,255,255,.45);
-}
-
-.spinner{
-  width:18px;height:18px;border-radius:50%;
-  border:2px solid rgba(255,255,255,.18);
-  border-top-color:rgba(255,255,255,.85);
-  animation:spin 1s linear infinite;
+  gap:10px;
+  color:rgba(255,255,255,.48);
+  font-size:10px;
 }
 @keyframes spin{to{transform:rotate(360deg)}}
+
+@media(max-width:760px),(max-height:430px){
+  html,body{height:auto;min-height:100%;overflow:auto}
+  .wrap{height:auto;min-height:100vh;align-items:flex-start;padding:12px}
+  .card{height:auto;min-height:calc(100vh - 24px);grid-template-columns:1fr}
+  .welcomePanel{min-height:230px;padding:24px}
+  .progressPanel{padding:24px;gap:16px}
+}
 </style>
 </head>
 
@@ -138,43 +172,50 @@ html,body{
 <div class="wrap">
 <div class="card">
 
-<div class="top">
-<div class="logo"></div>
-<div class="title">
-<h1>SmartStock POS</h1>
-<p>Starting system services… please wait</p>
-</div>
-<div class="spinner"></div>
-</div>
+<section class="welcomePanel" id="adBox">
+  <div id="mediaHost"></div>
+  <div class="welcomeShade"></div>
+  <div class="welcomeCopy">
+    <p id="adEyebrow" class="welcomeEyebrow">SmartStock business suite</p>
+    <h2 id="adTitle" class="welcomeTitle">Run your business with clarity.</h2>
+    <p id="adText" class="welcomeText">Sales, stock, and customer operations in one connected workspace.</p>
+  </div>
+</section>
 
-<div class="row">
-<div class="status" id="statusText">Booting…</div>
-<div class="eta" id="etaText">Preparing…</div>
-</div>
+<section class="progressPanel">
+  <div class="top">
+    <div class="logo"></div>
+    <div class="title">
+      <h1>SmartStock POS</h1>
+      <p>Starting system services… please wait</p>
+    </div>
+    <div class="spinner" aria-hidden="true"></div>
+  </div>
 
-<div class="progressBar">
-<div class="progressFill" id="progressFill"></div>
-</div>
+  <div class="statusRow">
+    <div class="status" id="statusText">Booting…</div>
+    <div class="eta" id="etaText">Preparing…</div>
+  </div>
 
-<div class="logs">
-<pre id="logBox">Preparing startup…</pre>
-</div>
+  <div class="progressBar" role="progressbar" aria-label="Startup progress" aria-valuemin="0" aria-valuemax="100">
+    <div class="progressFill" id="progressFill"></div>
+  </div>
 
-<div class="updateSection" id="updateSection">
-  <button class="installBtn" id="installBtn">
-    Install Update & Restart
-  </button>
-</div>
+  <div class="logs">
+    <pre id="logBox">Preparing startup…</pre>
+  </div>
 
-<div class="ad" id="adBox">
-<p id="adTitle"></p>
-<p id="adText" style="font-size:12px;color:var(--muted)"></p>
-</div>
+  <div class="updateSection" id="updateSection">
+    <button class="installBtn" id="installBtn">
+      Install Update & Restart
+    </button>
+  </div>
 
-<div class="footer">
-<span id="versionText">v1.2.3</span>
-<span>SmartStock POS • Offline-first</span>
-</div>
+  <div class="footer">
+    <span id="versionText">v1.2.3</span>
+    <span>SmartStock POS • Offline-first</span>
+  </div>
+</section>
 
 </div>
 </div>
@@ -187,6 +228,10 @@ const progressFill=document.getElementById("progressFill");
 const versionText=document.getElementById("versionText");
 const updateSection=document.getElementById("updateSection");
 const installBtn=document.getElementById("installBtn");
+const mediaHost=document.getElementById("mediaHost");
+const adEyebrow=document.getElementById("adEyebrow");
+const adTitle=document.getElementById("adTitle");
+const adText=document.getElementById("adText");
 
 const MIN_VISIBLE_MS=15000;
 const MAX_VISIBLE_MS=120000;
@@ -221,7 +266,9 @@ return base;
 function setStatus(payload={}){
 if(payload.status)statusText.textContent=payload.status;
 if(typeof payload.progress==="number"){
-progressFill.style.width=Math.min(payload.progress,100)+"%";
+const progress=Math.max(0,Math.min(payload.progress,100));
+progressFill.style.width=progress+"%";
+document.querySelector(".progressBar").setAttribute("aria-valuenow",String(progress));
 }else{
 progressFill.style.width=computeProgress()+"%";
 }
@@ -258,38 +305,46 @@ window.postMessage({type:"SPLASH_DONE"},"*");
 });
 
 installBtn.onclick=()=>{
-window.postMessage({type:"INSTALL_UPDATE"},"*");
+window.splashAPI?.installUpdate();
 };
 
-/* ===== ADS ===== */
-const ads=[
-{
-title:"🚀 Powered by netsafehub",
-text:"Need a POS, Website or Mobile App? We build secure systems.",
-link:"https://netsafehub.com"
-},
-{
-title:"📱 Custom Business Apps",
-text:"Android & iOS solutions for African businesses.",
-link:"https://netsafehub.com"
+function showWelcomeMedia(content){
+const oldMedia=mediaHost.querySelector(".welcomeMedia");
+if(oldMedia)oldMedia.remove();
+if(!content.mediaUrl)return;
+const media=content.mediaType==="video"
+?document.createElement("video")
+:document.createElement("img");
+media.className="welcomeMedia";
+media.src=new URL(content.mediaUrl,"http://127.0.0.1:3333").toString();
+if(media.tagName==="VIDEO"){
+media.autoplay=true;
+media.muted=true;
+media.loop=true;
+media.playsInline=true;
 }
-];
-
-let adIndex=0;
-const adBox=document.getElementById("adBox");
-const adTitle=document.getElementById("adTitle");
-const adText=document.getElementById("adText");
-
-function showAd(){
-const ad=ads[adIndex];
-adTitle.textContent=ad.title;
-adText.textContent=ad.text;
-adBox.onclick=()=>window.postMessage({type:"OPEN_EXTERNAL",url:ad.link},"*");
-adIndex=(adIndex+1)%ads.length;
+if(media.tagName==="IMG")media.alt="";
+mediaHost.append(media);
 }
 
-setInterval(showAd,15000);
-showAd();
+async function loadWelcomeContent(){
+const response=await fetch("http://127.0.0.1:3333/api/public/auth-experience");
+if(!response.ok)throw new Error("Could not load welcome content");
+const content=await response.json();
+adEyebrow.textContent=content.eyebrow||"SmartStock business suite";
+adTitle.textContent=content.headline||"Run your business with clarity.";
+adText.textContent=content.description||"Sales, stock, and customer operations in one connected workspace.";
+showWelcomeMedia(content);
+}
+
+let welcomeAttempts=0;
+const welcomeTimer=setInterval(()=>{
+welcomeAttempts+=1;
+loadWelcomeContent().then(()=>clearInterval(welcomeTimer)).catch(()=>{
+if(welcomeAttempts>=30)clearInterval(welcomeTimer);
+});
+},1500);
+loadWelcomeContent().then(()=>clearInterval(welcomeTimer)).catch(()=>{});
 
 appendLog("Boot sequence started…");
 appendLog("Checking for updates…");

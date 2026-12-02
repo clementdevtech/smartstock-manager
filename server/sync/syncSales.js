@@ -1,4 +1,5 @@
 const defaultQuery = (...args) => require("../config/db").query(...args);
+const defaultTenantQuery = (...args) => require("../services/storeDatabase").queryForStore(...args);
 
 const MAX_RETRIES = 5;
 
@@ -20,6 +21,7 @@ async function ensureCloudTable(queryFn) {
       payment_status TEXT NOT NULL,
       amount_paid NUMERIC NOT NULL,
       customer_name TEXT NOT NULL,
+      customer_id TEXT,
       cashier_id TEXT,
       admin_id TEXT NOT NULL,
       store_id TEXT NOT NULL,
@@ -28,13 +30,29 @@ async function ensureCloudTable(queryFn) {
       synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await queryFn(`
+    ALTER TABLE smartstock_sales
+    ADD COLUMN IF NOT EXISTS customer_id TEXT
+  `);
+  await queryFn(`
+    ALTER TABLE smartstock_sales
+    ADD COLUMN IF NOT EXISTS payment_intent_id TEXT
+  `);
 }
 
-async function syncOfflineSales({ database, queryFn = defaultQuery } = {}) {
+async function syncOfflineSales({
+  database,
+  queryFn = defaultQuery,
+  tenantQueryFn,
+} = {}) {
+  const queryTenant = tenantQueryFn || (queryFn === defaultQuery
+    ? defaultTenantQuery
+    : (_adminId, _storeId, sql, params) => queryFn(sql, params));
   try {
     await queryFn("SELECT 1");
     await ensureCloudTable(queryFn);
-  } catch {
+  } catch (error) {
+    console.warn("Sales sync deferred:", error.message);
     return;
   }
 
@@ -54,38 +72,96 @@ async function syncOfflineSales({ database, queryFn = defaultQuery } = {}) {
         throw new Error("Sale has no valid item snapshots");
       }
 
-      await queryFn(`
+      await queryTenant(sale.adminId, sale.storeId, `
         INSERT INTO smartstock_sales (
           sale_id, receipt_no, items, subtotal, discount_amount, tax_rate, tax,
           total, cost_of_goods, gross_profit, currency, payment_method,
-          payment_status, amount_paid, customer_name, cashier_id, admin_id,
-          store_id, sale_date, voided
+          payment_status, amount_paid, customer_name, customer_id, cashier_id,
+          admin_id, store_id, sale_date, voided
         ) VALUES (
-          $1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20
+          $1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21
         )
-        ON CONFLICT (sale_id) DO UPDATE SET voided = EXCLUDED.voided
+        ON CONFLICT (sale_id) DO UPDATE SET
+          customer_id = COALESCE(EXCLUDED.customer_id, smartstock_sales.customer_id),
+          payment_status = EXCLUDED.payment_status,
+          amount_paid = EXCLUDED.amount_paid,
+          voided = EXCLUDED.voided
       `, [
         sale.saleId, sale.receiptNo, JSON.stringify(items), sale.subtotal,
         sale.discountAmount, sale.taxRate, sale.tax, sale.total,
         sale.costOfGoods, sale.grossProfit, sale.currency, sale.paymentMethod,
-        sale.paymentStatus, sale.amountPaid, sale.customerName, sale.cashierId,
-        sale.adminId, sale.storeId, sale.createdAt, Boolean(sale.deleted),
+        sale.paymentStatus, sale.amountPaid, sale.customerName, sale.customerId || null,
+        sale.cashierId, sale.adminId, sale.storeId, sale.createdAt, Boolean(sale.deleted),
       ]);
 
       localDb.run(`
         UPDATE offline_sales
         SET syncStatus = 'synced', syncedAt = CURRENT_TIMESTAMP,
             postgresId = saleId, retryCount = 0
-        WHERE id = ?
-      `, [sale.id]);
+        WHERE id = ? AND saleId = ? AND adminId = ? AND storeId = ?
+      `, [sale.id, sale.saleId, sale.adminId, sale.storeId]);
     } catch (err) {
       const retries = Number(sale.retryCount || 0) + 1;
       localDb.run(`
         UPDATE offline_sales
         SET retryCount = ?, syncStatus = ?
-        WHERE id = ?
-      `, [retries, retries >= MAX_RETRIES ? "failed" : "pending", sale.id]);
+        WHERE id = ? AND saleId = ? AND adminId = ? AND storeId = ?
+      `, [retries, retries >= MAX_RETRIES ? "failed" : "pending",
+        sale.id, sale.saleId, sale.adminId, sale.storeId]);
       console.error(`Sale sync failed for ${sale.saleId}:`, err.message);
+    }
+  }
+
+  const unsettled = localDb.all(`
+    SELECT id, saleId, adminId, storeId
+    FROM offline_sales
+    WHERE paymentStatus = 'pending'
+      AND COALESCE(deleted, 0) = 0
+    LIMIT 500
+  `);
+  if (unsettled.length) {
+    const groups = new Map();
+    for (const sale of unsettled) {
+      const key = JSON.stringify([String(sale.adminId), String(sale.storeId)]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(sale);
+    }
+
+    for (const sales of groups.values()) {
+      const { adminId, storeId } = sales[0];
+      try {
+        const { rows } = await queryTenant(adminId, storeId, `
+          SELECT sale_id, payment_status, amount_paid, admin_id, store_id
+          FROM smartstock_sales
+          WHERE sale_id = ANY($1) AND admin_id = $2 AND store_id = $3
+            AND payment_status IN ('paid', 'partial')
+            AND voided = false
+        `, [sales.map((sale) => sale.saleId), adminId, storeId]);
+        const localBySale = new Map(sales.map((sale) => [sale.saleId, sale]));
+        for (const remote of rows) {
+          const local = localBySale.get(remote.sale_id);
+          if (!local ||
+              String(local.adminId) !== String(remote.admin_id) ||
+              String(local.storeId) !== String(remote.store_id)) {
+            continue;
+          }
+          localDb.run(`
+            UPDATE offline_sales
+            SET paymentStatus = ?, amountPaid = ?, updatedAt = CURRENT_TIMESTAMP
+            WHERE id = ? AND saleId = ? AND adminId = ? AND storeId = ?
+              AND paymentStatus = 'pending'
+          `, [
+            remote.payment_status,
+            Number(remote.amount_paid || 0),
+            local.id,
+            local.saleId,
+            local.adminId,
+            local.storeId,
+          ]);
+        }
+      } catch (error) {
+        console.warn(`Payment status sync deferred for store ${storeId}:`, error.message);
+      }
     }
   }
 }

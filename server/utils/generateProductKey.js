@@ -1,4 +1,10 @@
+const crypto = require("crypto");
+
 module.exports = function generateProductKey() {
-  const part = () => Math.random().toString(36).substring(2, 8).toUpperCase();
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const part = () => Array.from(
+    { length: 6 },
+    () => alphabet[crypto.randomInt(alphabet.length)]
+  ).join("");
   return `${part()}-${part()}-${part()}`;
 };

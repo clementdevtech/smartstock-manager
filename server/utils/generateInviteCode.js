@@ -1,3 +1,9 @@
+const crypto = require("crypto");
+
 module.exports = function generateInviteCode() {
-  return Math.random().toString(36).substring(2, 10).toUpperCase();
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from(
+    { length: 12 },
+    () => alphabet[crypto.randomInt(alphabet.length)]
+  ).join("");
 };

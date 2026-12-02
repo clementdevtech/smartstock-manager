@@ -53,6 +53,94 @@ rawDb.pragma("synchronous = NORMAL");
 
 console.log("SQLite initialized:", DB_PATH);
 
+function quoteIdentifier(identifier) {
+  return `"${identifier.replace(/"/g, '""')}"`;
+}
+
+function restoreDatabaseFromBackup(database, backupPath, DatabaseClass = BetterSqlite3) {
+  const resolvedBackupPath = path.resolve(backupPath);
+  if (resolvedBackupPath === DB_PATH) {
+    throw new TypeError("The live database cannot be used as its own backup");
+  }
+
+  const backupDb = new DatabaseClass(resolvedBackupPath, {
+    readonly: true,
+    fileMustExist: true,
+  });
+  let attached = false;
+
+  try {
+    if (backupDb.pragma("integrity_check", { simple: true }) !== "ok") {
+      const error = new Error("Backup database failed its integrity check");
+      error.statusCode = 400;
+      throw error;
+    }
+    if (backupDb.pragma("foreign_key_check").length > 0) {
+      const error = new Error("Backup database contains invalid references");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const listTables = (db) => db.prepare(`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+      ORDER BY name
+    `).all().map(({ name }) => name);
+    const currentTables = listTables(database);
+    const backupTables = listTables(backupDb);
+    if (
+      currentTables.length !== backupTables.length ||
+      currentTables.some((table, index) => table !== backupTables[index])
+    ) {
+      const error = new Error("Backup database schema is incompatible with this version");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const columnsByTable = new Map();
+    for (const table of currentTables) {
+      const tableIdentifier = quoteIdentifier(table);
+      const currentColumns = database
+        .prepare(`PRAGMA table_info(${tableIdentifier})`)
+        .all()
+        .map(({ name }) => name);
+      const backupColumns = backupDb
+        .prepare(`PRAGMA table_info(${tableIdentifier})`)
+        .all()
+        .map(({ name }) => name);
+      if (
+        currentColumns.length !== backupColumns.length ||
+        currentColumns.some((column, index) => column !== backupColumns[index])
+      ) {
+        const error = new Error("Backup database schema is incompatible with this version");
+        error.statusCode = 400;
+        throw error;
+      }
+      columnsByTable.set(table, currentColumns.map(quoteIdentifier).join(", "));
+    }
+
+    database.prepare("ATTACH DATABASE ? AS restore_source").run(resolvedBackupPath);
+    attached = true;
+    database.pragma("defer_foreign_keys = ON");
+    database.transaction(() => {
+      for (const table of currentTables) {
+        database.exec(`DELETE FROM main.${quoteIdentifier(table)}`);
+      }
+      for (const table of currentTables) {
+        const identifier = quoteIdentifier(table);
+        const columns = columnsByTable.get(table);
+        database.exec(
+          `INSERT INTO main.${identifier} (${columns})
+           SELECT ${columns} FROM restore_source.${identifier}`,
+        );
+      }
+    })();
+  } finally {
+    backupDb.close();
+    if (attached) database.exec("DETACH DATABASE restore_source");
+  }
+}
+
 /* =====================================================
    EXEC WRAPPER
 ===================================================== */
@@ -84,6 +172,15 @@ CREATE TABLE IF NOT EXISTS local_stores (
   updatedAt TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS local_store_preferences (
+  adminId TEXT NOT NULL,
+  storeId TEXT NOT NULL,
+  businessType TEXT NOT NULL DEFAULT 'retail',
+  syncStatus TEXT DEFAULT 'pending',
+  updatedAt TEXT DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (adminId, storeId)
+);
+
 /* =========================
    USERS
 ========================= */
@@ -104,6 +201,61 @@ CREATE TABLE IF NOT EXISTS local_users (
   createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
   syncedAt TEXT,
   CHECK (role = 'user')
+);
+
+/* =========================
+   LOCAL CUSTOMERS
+========================= */
+CREATE TABLE IF NOT EXISTS local_customers (
+  id TEXT PRIMARY KEY,
+  postgres_id TEXT,
+  name TEXT NOT NULL,
+  phone TEXT,
+  email TEXT,
+  notes TEXT,
+  adminId TEXT NOT NULL,
+  storeId TEXT NOT NULL,
+  syncStatus TEXT NOT NULL DEFAULT 'pending',
+  retryCount INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  syncedAt TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_local_customers_tenant_name
+ON local_customers (adminId, storeId, name);
+
+CREATE INDEX IF NOT EXISTS idx_local_customers_tenant_phone
+ON local_customers (adminId, storeId, phone);
+
+/* =========================
+   OFFLINE LOGOS
+========================= */
+CREATE TABLE IF NOT EXISTS offline_logos (
+  id INTEGER PRIMARY KEY,
+  store_name TEXT NOT NULL,
+  local_path TEXT NOT NULL,
+  syncStatus TEXT DEFAULT 'pending',
+  createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
+  syncedAt TEXT,
+  cloudinary_url TEXT,
+  cloudinary_public_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_offline_logos_sync
+ON offline_logos (syncStatus, createdAt);
+
+CREATE TABLE IF NOT EXISTS local_auth_experience (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  eyebrow TEXT NOT NULL DEFAULT '',
+  headline TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  showSplash INTEGER NOT NULL DEFAULT 1,
+  mediaType TEXT,
+  mediaMimeType TEXT,
+  mediaData BLOB,
+  updatedAt TEXT
 );
 
 /* =========================
@@ -129,6 +281,9 @@ CREATE TABLE IF NOT EXISTS local_items (
   package_unit TEXT,
   min_sale_qty REAL DEFAULT 1,
   sale_step REAL DEFAULT 1,
+  batch_number TEXT,
+  expiry_date TEXT,
+  storage_location TEXT,
 
   quantity REAL DEFAULT 0,
   low_stock_threshold REAL DEFAULT 5,
@@ -215,6 +370,7 @@ CREATE TABLE IF NOT EXISTS offline_sales (
   paymentStatus TEXT DEFAULT 'paid',
   amountPaid REAL DEFAULT 0,
   customerName TEXT,
+  customerId TEXT,
   cashierId TEXT,
   storeId TEXT,
   adminId TEXT,
@@ -290,6 +446,8 @@ CREATE TABLE IF NOT EXISTS local_expenses (
   adminId TEXT NOT NULL,
   createdBy TEXT,
   syncStatus TEXT NOT NULL DEFAULT 'pending',
+  retryCount INTEGER NOT NULL DEFAULT 0,
+  syncedAt TEXT,
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -306,7 +464,9 @@ CREATE TABLE IF NOT EXISTS supplier_payments (
   storeId TEXT NOT NULL,
   adminId TEXT NOT NULL,
   createdBy TEXT,
-  syncStatus TEXT NOT NULL DEFAULT 'pending'
+  syncStatus TEXT NOT NULL DEFAULT 'pending',
+  retryCount INTEGER NOT NULL DEFAULT 0,
+  syncedAt TEXT
 );
 
 CREATE TABLE IF NOT EXISTS customer_receipts (
@@ -320,6 +480,59 @@ CREATE TABLE IF NOT EXISTS customer_receipts (
   adminId TEXT NOT NULL,
   createdBy TEXT,
   syncStatus TEXT NOT NULL DEFAULT 'pending'
+);
+
+CREATE TABLE IF NOT EXISTS payment_intents (
+  id TEXT PRIMARY KEY,
+  saleId TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  providerReference TEXT,
+  callbackTokenHash TEXT,
+  amount REAL NOT NULL,
+  currency TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  checkoutUrl TEXT,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  storeId TEXT NOT NULL,
+  adminId TEXT NOT NULL,
+  createdBy TEXT,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  verifiedAt TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_intents_provider_ref
+ON payment_intents (provider, providerReference)
+WHERE providerReference IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_payment_intents_tenant_status
+ON payment_intents (adminId, storeId, status, createdAt);
+
+CREATE TABLE IF NOT EXISTS payment_events (
+  id TEXT PRIMARY KEY,
+  intentId TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  eventId TEXT NOT NULL,
+  eventType TEXT NOT NULL,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (provider, eventId)
+);
+
+CREATE TABLE IF NOT EXISTS bank_statement_rows (
+  id TEXT PRIMARY KEY,
+  importId TEXT NOT NULL,
+  rowHash TEXT NOT NULL,
+  reference TEXT,
+  amount REAL NOT NULL,
+  currency TEXT NOT NULL,
+  description TEXT,
+  transactedAt TEXT,
+  status TEXT NOT NULL DEFAULT 'unmatched',
+  matchedSaleId TEXT,
+  storeId TEXT NOT NULL,
+  adminId TEXT NOT NULL,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (adminId, storeId, rowHash)
 );
 
 /* =========================
@@ -376,8 +589,40 @@ CREATE TABLE IF NOT EXISTS z_reports (
 `);
 
 const migrations = {
+  local_items: {
+    barcode: "TEXT",
+    cost_price: "REAL DEFAULT 0",
+    wholesale_price: "REAL DEFAULT 0",
+    retail_price: "REAL DEFAULT 0",
+    stock_unit: "TEXT DEFAULT 'pcs'",
+    selling_unit: "TEXT DEFAULT 'pcs'",
+    units_per_package: "REAL DEFAULT 1",
+    package_unit: "TEXT",
+    min_sale_qty: "REAL DEFAULT 1",
+    sale_step: "REAL DEFAULT 1",
+    batch_number: "TEXT",
+    expiry_date: "TEXT",
+    storage_location: "TEXT",
+    supplier: "TEXT",
+    version: "INTEGER DEFAULT 1",
+    device_id: "TEXT",
+    deleted: "INTEGER DEFAULT 0",
+    retry_count: "INTEGER DEFAULT 0",
+    syncStatus: "TEXT DEFAULT 'pending'",
+    last_synced_at: "TEXT",
+  },
+  local_auth_experience: {
+    showSplash: "INTEGER NOT NULL DEFAULT 1",
+  },
+  local_users: {
+    name: "TEXT",
+    staffRole: "TEXT NOT NULL DEFAULT 'user'",
+    permissions: "TEXT NOT NULL DEFAULT '[]'",
+    updatedAt: "TEXT",
+  },
   offline_sales: {
     saleId: "TEXT",
+    customerId: "TEXT",
     items: "TEXT NOT NULL DEFAULT '[]'",
     discountAmount: "REAL DEFAULT 0",
     taxRate: "REAL DEFAULT 0",
@@ -408,6 +653,12 @@ const migrations = {
   local_expenses: {
     parentExpenseId: "TEXT",
     periodKey: "TEXT",
+    retryCount: "INTEGER NOT NULL DEFAULT 0",
+    syncedAt: "TEXT",
+  },
+  supplier_payments: {
+    retryCount: "INTEGER NOT NULL DEFAULT 0",
+    syncedAt: "TEXT",
   },
 };
 
@@ -445,10 +696,13 @@ rawDb.exec(`
 rawDb.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_offline_sales_sale_id ON offline_sales(saleId)");
 rawDb.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_movement_id ON stock_movements(movementId) WHERE movementId IS NOT NULL");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_notifications_tenant_date ON notifications(adminId, storeId, createdAt)");
+rawDb.exec("CREATE INDEX IF NOT EXISTS idx_local_users_tenant ON local_users(adminId, storeId)");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_expenses_tenant_date ON local_expenses(adminId, storeId, dueDate)");
 rawDb.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_period ON local_expenses(parentExpenseId, periodKey) WHERE parentExpenseId IS NOT NULL AND periodKey IS NOT NULL");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_supplier_payments_tenant_date ON supplier_payments(adminId, storeId, paidAt)");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_customer_receipts_sale ON customer_receipts(adminId, storeId, saleId)");
+rawDb.exec("CREATE INDEX IF NOT EXISTS idx_payment_intents_sale ON payment_intents(adminId, storeId, saleId)");
+rawDb.exec("CREATE INDEX IF NOT EXISTS idx_bank_rows_tenant_status ON bank_statement_rows(adminId, storeId, status)");
 
 /* =====================================================
    DB WRAPPER
@@ -471,6 +725,11 @@ db = {
     return rawDb.transaction(fn)();
   },
 
+  restoreFromBackup(backupPath) {
+    return restoreDatabaseFromBackup(rawDb, backupPath, BetterSqlite3);
+  },
+
+  restoreDatabaseFromBackup,
   raw: rawDb
 };
 
@@ -478,17 +737,13 @@ db = {
    MIGRATIONS
 ===================================================== */
 
-async function migrate(table, column, type = "TEXT") {
-  try {
-    const cols = await db.all(`PRAGMA table_info(${table})`);
-    const names = cols.map(c => c.name);
+function migrate(table, column, type = "TEXT") {
+  const cols = db.all(`PRAGMA table_info(${table})`);
+  const names = cols.map(c => c.name);
 
-    if (!names.includes(column)) {
-      console.log(`🛠 Migrating: ${table}.${column}`);
-      await db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-    }
-  } catch (err) {
-    console.error(`❌ Migration failed`, err);
+  if (!names.includes(column)) {
+    console.log(`🛠 Migrating: ${table}.${column}`);
+    db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
 }
 
@@ -496,22 +751,16 @@ async function migrate(table, column, type = "TEXT") {
    RUN MIGRATIONS
 ===================================================== */
 
-(async () => {
-  try {
-
-    await migrate("local_users", "phone");
-    await migrate("local_users", "country");
-    await migrate("local_users", "logoUrl");
-
-    await migrate("local_items", "updatedAt");
-
-    await migrate("offline_sales", "postgresId");
-
-    console.log("✅ All migrations complete");
-
-  } catch (err) {
-    console.error("❌ Migration system failed:", err);
-  }
-})();
+[
+  ["local_users", "phone"],
+  ["local_users", "country"],
+  ["local_users", "logoUrl"],
+  ["local_items", "updatedAt"],
+  ["local_items", "batch_number"],
+  ["local_items", "expiry_date"],
+  ["local_items", "storage_location"],
+  ["offline_sales", "postgresId"],
+].forEach(([table, column]) => migrate(table, column));
+console.log("✅ All migrations complete");
 
 module.exports = db;

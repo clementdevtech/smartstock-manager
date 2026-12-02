@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { sendVerificationEmail, resendCode, verifyEmailCode } from "../services/auth";
 import { useNavigate } from "react-router-dom";
+import AuthExperienceShell from "../components/AuthExperienceShell";
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState("");
@@ -44,15 +45,16 @@ export default function ForgotPassword() {
   };
 
   return (
-    <div className="flex justify-center items-center min-h-screen bg-gray-100 p-4">
-      <div className="bg-white rounded shadow-md p-6 w-full max-w-md">
-        <h2 className="text-2xl font-bold mb-6">Forgot Password</h2>
+    <AuthExperienceShell>
+      <div className="mx-auto w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:p-8">
+        <h2 className="mb-2 text-2xl font-bold">Forgot password</h2>
+        <p className="mb-6 text-sm text-slate-500">We’ll send a verification code to your email.</p>
 
         <form onSubmit={handleSendCode}>
           <label className="block mb-1 font-medium">Email</label>
           <input
             type="email"
-            className="w-full border rounded px-3 py-2 mb-4"
+            className="mb-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 dark:border-slate-700 dark:bg-slate-950"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
@@ -61,7 +63,7 @@ export default function ForgotPassword() {
           <button
             type="submit"
             disabled={loading || codeSent}
-            className="w-full bg-blue-600 text-white py-2 rounded hover:bg-blue-700 transition"
+            className="w-full rounded-xl bg-emerald-600 py-3 font-semibold text-white transition hover:bg-emerald-700"
           >
             {loading ? "Sending..." : "Send Verification Code"}
           </button>
@@ -74,7 +76,7 @@ export default function ForgotPassword() {
                 onClick={handleResend}
                 disabled={resendTimer > 0}
                 className={`px-4 py-2 rounded text-white ${
-                  resendTimer > 0 ? "bg-gray-400" : "bg-purple-600 hover:bg-purple-700"
+                  resendTimer > 0 ? "bg-slate-400" : "bg-emerald-600 hover:bg-emerald-700"
                 }`}
               >
                 {resendTimer > 0 ? `Resend in ${resendTimer}s` : "Resend Code"}
@@ -88,7 +90,7 @@ export default function ForgotPassword() {
 
         {message && <p className="text-center mt-4">{message}</p>}
       </div>
-    </div>
+    </AuthExperienceShell>
   );
 }
 

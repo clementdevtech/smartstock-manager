@@ -5,6 +5,7 @@ import { Eye, EyeOff, Check, X } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { AuthContext } from "../context/AuthContext";
 import { Navigate } from "react-router-dom";
+import AuthExperienceShell from "../components/AuthExperienceShell";
 
 
 
@@ -476,7 +477,7 @@ const onProductKeyChange = async (e) => {
         </div>
       </label>
 
-      <div className="flex justify-between mt-4">
+      <div className="flex flex-wrap justify-between gap-2 mt-4">
         <button
           onClick={() => setStep(1)}
           className="px-4 py-2 border rounded dark:border-gray-700 dark:text-gray-200"
@@ -591,7 +592,7 @@ const onProductKeyChange = async (e) => {
         </div>
       </label>
 
-      <div className="flex justify-between mt-4">
+      <div className="flex flex-wrap justify-between gap-2 mt-4">
         <button onClick={() => setStep(2)} className="px-4 py-2 border rounded dark:border-gray-700 dark:text-gray-200">Back</button>
 
         <button onClick={() => {
@@ -628,7 +629,7 @@ const onProductKeyChange = async (e) => {
         <div className="text-gray-800 dark:text-gray-200"><strong>Invite Code:</strong> {getValues("inviteCode") || "—"}</div>
       </div>
 
-      <div className="flex justify-between mt-4">
+      <div className="flex flex-wrap justify-between gap-2 mt-4">
         <button
            onClick={() => setStep(3)}
            className="px-4 py-2 border rounded dark:border-gray-700 dark:text-gray-200"
@@ -652,9 +653,9 @@ const onProductKeyChange = async (e) => {
 
   // --- Render ---
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-50 to-emerald-100 dark:from-gray-900 dark:to-gray-800 p-6">
-      <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="w-full max-w-4xl">
-        <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-lg p-6 grid md:grid-cols-2 gap-6 border border-gray-200 dark:border-gray-700">
+    <AuthExperienceShell>
+      <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="mx-auto w-full max-w-4xl">
+        <div className="grid min-w-0 grid-cols-1 gap-4 rounded-2xl border border-gray-200 bg-white p-3 shadow-lg dark:border-gray-700 dark:bg-gray-900 sm:gap-6 sm:p-6 md:grid-cols-2">
           
           <div className="hidden md:block p-4">
             <h2 className="text-3xl font-extrabold text-emerald-700 dark:text-emerald-400 mb-3">Create your SmartStock account</h2>
@@ -668,8 +669,8 @@ const onProductKeyChange = async (e) => {
             </ol>
           </div>
 
-          <div className="p-4">
-            <form onSubmit={(e) => e.preventDefault()}>
+          <div className="min-w-0 p-1 sm:p-4">
+            <form className="min-w-0" onSubmit={(e) => e.preventDefault()}>
               {step === 1 && <Step1 />}
               {step === 2 && <Step2 />}
               {step === 3 && <Step3 />}
@@ -679,6 +680,6 @@ const onProductKeyChange = async (e) => {
 
         </div>
       </motion.div>
-    </div>
+    </AuthExperienceShell>
   );
 }

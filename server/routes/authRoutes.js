@@ -2,21 +2,38 @@ const express = require("express");
 const router = express.Router();
 const auth = require("../controllers/authController");
 const { protect } = require("../middleware/authMiddleware");
+const requireAdmin = require("../middleware/adminMiddleware");
+const rateLimit = require("express-rate-limit");
+
+const passwordResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many sign-in attempts. Try again in 15 minutes." },
+});
 
 // EMAIL
 router.get("/check-email", auth.checkEmailExists);
-router.post("/send-verification-email", auth.sendVerificationEmail);
-router.post("/verify-email-code", auth.verifyEmailCode);
+router.post("/send-verification-email", passwordResetLimiter, auth.sendVerificationEmail);
+router.post("/verify-email-code", passwordResetLimiter, auth.verifyEmailCode);
 
 // PASSWORD RESET (NEW + REQUIRED)
-router.post("/request-password-reset", auth.requestPasswordReset);
-router.post("/resend-code", auth.resendResetCode);
-router.post("/verify-reset-code", auth.verifyResetCode);
-router.post("/reset-password", auth.resetPassword);
+router.post("/request-password-reset", passwordResetLimiter, auth.requestPasswordReset);
+router.post("/resend-code", passwordResetLimiter, auth.resendResetCode);
+router.post("/verify-reset-code", passwordResetLimiter, auth.verifyResetCode);
+router.post("/reset-password", passwordResetLimiter, auth.resetPassword);
 
 // PRODUCT KEY
 router.get("/validate-key", auth.validateProductKey);
-router.post("/assign-key", auth.assignProductKeyToEmail);
+router.post("/assign-key", protect, requireAdmin, auth.assignProductKeyToEmail);
 
 // INVITE
 router.get("/validate-invite", auth.validateInviteCode);
@@ -25,7 +42,7 @@ router.get("/validate-invite", auth.validateInviteCode);
 router.post("/register", auth.register);
 
 // LOGIN
-router.post("/login", auth.loginUser);
+router.post("/login", loginLimiter, auth.loginUser);
 
 //me 
 router.get("/me", protect, auth.getMe);

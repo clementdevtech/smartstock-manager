@@ -5,7 +5,7 @@ module.exports = (req, res, next) => {
   }
 
   // Only allow admin users
-  if (req.user.role !== "admin") {
+  if (!["admin", "superadmin"].includes(req.user.role)) {
     return res.status(403).json({ message: "Admin access only" });
   }
 

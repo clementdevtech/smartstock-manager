@@ -14,6 +14,14 @@ export const getUsers = async () => {
   return await api("/api/admin/users", "GET");
 };
 
+export const updateUserPermissions = async (userId, permissions) => {
+  return await api(
+    `/api/admin/users/${encodeURIComponent(userId)}/permissions`,
+    "PUT",
+    { permissions },
+  );
+};
+
 /**
  * 🔑 Reset user password (ADMIN)
  * Admin always sees & sets password

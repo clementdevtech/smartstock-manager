@@ -7,6 +7,7 @@ const { CloudinaryStorage } = require("multer-storage-cloudinary");
 const cloudinary = require("../config/cloudinary");
 const db = require("../sqlite");
 const { query } = require("../config/db");
+const { protect } = require("../middleware/authMiddleware");
 
 const router = express.Router();
 
@@ -20,7 +21,13 @@ const cloudStorage = new CloudinaryStorage({
   },
 });
 
-const uploadOnline = multer({ storage: cloudStorage });
+const uploadOnline = multer({
+  storage: cloudStorage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    cb(null, ["image/png", "image/jpeg", "image/webp"].includes(file.mimetype));
+  },
+});
 
 /* ================= OFFLINE STORAGE ================= */
 const diskStorage = multer.diskStorage({
@@ -35,10 +42,16 @@ const diskStorage = multer.diskStorage({
   },
 });
 
-const uploadOffline = multer({ storage: diskStorage });
+const uploadOffline = multer({
+  storage: diskStorage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    cb(null, ["image/png", "image/jpeg", "image/webp"].includes(file.mimetype));
+  },
+});
 
 /* ================= ROUTE ================= */
-router.post("/logo", async (req, res) => {
+router.post("/logo", protect, async (req, res) => {
   let online = true;
   try {
     await query("SELECT 1");

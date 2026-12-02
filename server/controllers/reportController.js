@@ -1,7 +1,15 @@
 const asyncHandler = require("express-async-handler");
-const { query } = require("../config/db");
+const { dbStatus } = require("../config/db");
+const { queryForStore } = require("../services/storeDatabase");
 const sqlite = require("../sqlite");
-const { Parser } = require("json2csv");
+const toSafeCsv = require("../utils/csvExport");
+
+function getTenant(req) {
+  return {
+    adminId: req.user.adminId || req.user.id,
+    storeId: req.user.storeId,
+  };
+}
 
 exports.financialSummary = asyncHandler(async (req, res) => {
   const { adminId, storeId } = req.user;
@@ -50,6 +58,27 @@ exports.financialSummary = asyncHandler(async (req, res) => {
      GROUP BY currency`,
     [adminId, storeId]
   );
+  const dailySales = sqlite.all(
+    `SELECT DATE(createdAt) AS date, currency,
+       COALESCE(SUM(total), 0) AS revenue
+     FROM offline_sales
+     WHERE adminId = ? AND storeId = ? AND COALESCE(deleted, 0) = 0
+       AND DATE(createdAt) BETWEEN DATE(?) AND DATE(?)
+     GROUP BY DATE(createdAt), currency
+     ORDER BY DATE(createdAt)`,
+    [adminId, storeId, from, to]
+  );
+  const paymentBreakdown = sqlite.all(
+    `SELECT currency, LOWER(paymentMethod) AS paymentMethod,
+       COALESCE(SUM(amountPaid), 0) AS collected,
+       COUNT(*) AS transactions
+     FROM offline_sales
+     WHERE adminId = ? AND storeId = ? AND COALESCE(deleted, 0) = 0
+       AND DATE(createdAt) BETWEEN DATE(?) AND DATE(?)
+     GROUP BY currency, LOWER(paymentMethod)
+     ORDER BY currency, collected DESC`,
+    [adminId, storeId, from, to]
+  );
 
   const currencyCodes = new Set([
     ...sales.map((row) => row.currency || "KES"),
@@ -79,7 +108,14 @@ exports.financialSummary = asyncHandler(async (req, res) => {
     };
   });
 
-  res.json({ from, to, basis: "cash expenses; cost of goods recognized at sale", byCurrency });
+  res.json({
+    from,
+    to,
+    basis: "cash expenses; cost of goods recognized at sale",
+    byCurrency,
+    dailySales,
+    paymentBreakdown,
+  });
 });
 
 /* =====================================================
@@ -87,32 +123,39 @@ exports.financialSummary = asyncHandler(async (req, res) => {
 ===================================================== */
 exports.balanceSheet = asyncHandler(async (req, res) => {
   const { from, to } = req.query;
-  const { id: admin_id } = req.user;
+  const { adminId, storeId } = getTenant(req);
 
   let sales, expenses;
 
   try {
-    sales = await query(
+    sales = await queryForStore(
+      adminId,
+      storeId,
       `
       SELECT
-        COALESCE(SUM(total_amount),0) AS revenue,
-        COALESCE(SUM(total_profit),0) AS profit
-      FROM sales
-      WHERE admin_id=$1
-        AND sale_date BETWEEN $2 AND $3
+        COALESCE(SUM(total),0) AS revenue,
+        COALESCE(SUM(gross_profit),0) AS profit
+      FROM smartstock_sales
+      WHERE admin_id=$1 AND store_id=$2 AND voided = false
+        AND sale_date >= $3::date
+        AND sale_date < $4::date + INTERVAL '1 day'
       `,
-      [admin_id, from, to]
+      [adminId, storeId, from, to]
     );
 
-    expenses = await query(
+    expenses = await queryForStore(
+      adminId,
+      storeId,
       `
       SELECT
         COALESCE(SUM(amount),0) AS expenses
-      FROM expenses
-      WHERE admin_id=$1
-        AND pay_date BETWEEN $2 AND $3
+      FROM smartstock_expenses
+      WHERE admin_id=$1 AND store_id=$2
+        AND paid_at IS NOT NULL
+        AND paid_at >= $3::date
+        AND paid_at < $4::date + INTERVAL '1 day'
       `,
-      [admin_id, from, to]
+      [adminId, storeId, from, to]
     );
   } catch (err) {
     return res.status(503).json({
@@ -136,21 +179,23 @@ exports.balanceSheet = asyncHandler(async (req, res) => {
    💰 CASH VS CREDIT ANALYSIS
 ===================================================== */
 exports.cashVsCredit = asyncHandler(async (req, res) => {
-  const { id: admin_id } = req.user;
+  const { adminId, storeId } = getTenant(req);
 
   let result;
 
   try {
-    result = await query(
+    result = await queryForStore(
+      adminId,
+      storeId,
       `
       SELECT
         payment_status,
-        SUM(total_amount) AS total
-      FROM sales
-      WHERE admin_id=$1
+        SUM(total) AS total
+      FROM smartstock_sales
+      WHERE admin_id=$1 AND store_id=$2 AND voided = false
       GROUP BY payment_status
       `,
-      [admin_id]
+      [adminId, storeId]
     );
   } catch (err) {
     return res.status(503).json({
@@ -178,23 +223,28 @@ exports.cashVsCredit = asyncHandler(async (req, res) => {
    👨‍💼 EMPLOYEE SALARY & ADVANCE TRACKING
 ===================================================== */
 exports.employeeExpenseReport = asyncHandler(async (req, res) => {
-  const { id: admin_id } = req.user;
+  const { adminId, storeId } = getTenant(req);
 
   let result;
   try {
-    result = await query(
+    result = await queryForStore(
+      adminId,
+      storeId,
       `
       SELECT
         e.full_name,
         ex.expense_type,
         SUM(ex.amount) AS total_paid,
         MAX(ex.advance_balance) AS remaining_advance
-      FROM expenses ex
-      LEFT JOIN employees e ON e.id = ex.employee_id
-      WHERE ex.admin_id=$1
+      FROM smartstock_expenses ex
+      LEFT JOIN smartstock_employees e
+        ON e.id::text = ex.employee_id
+        AND e.admin_id = ex.admin_id
+        AND e.store_id = ex.store_id
+      WHERE ex.admin_id=$1 AND ex.store_id=$2
       GROUP BY e.full_name, ex.expense_type
       `,
-      [admin_id]
+      [adminId, storeId]
     );
   } catch (err) {
     return res.status(503).json([]);
@@ -208,7 +258,7 @@ exports.employeeExpenseReport = asyncHandler(async (req, res) => {
 ===================================================== */
 exports.targetProgress = asyncHandler(async (req, res) => {
   const { period } = req.query;
-  const { id: admin_id } = req.user;
+  const { adminId, storeId } = getTenant(req);
 
   let interval;
   if (period === "daily") interval = "1 day";
@@ -220,15 +270,17 @@ exports.targetProgress = asyncHandler(async (req, res) => {
 
   try {
     // 🎯 Get target
-    const targetRes = await query(
+    const targetRes = await queryForStore(
+      adminId,
+      storeId,
       `
       SELECT target_amount
-      FROM sales_targets
-      WHERE admin_id=$1 AND period=$2
+      FROM smartstock_sales_targets
+      WHERE admin_id=$1 AND store_id=$2 AND period=$3
       ORDER BY generated_at DESC
       LIMIT 1
       `,
-      [admin_id, period]
+      [adminId, storeId, period]
     );
 
     if (!targetRes.rows.length) {
@@ -241,14 +293,16 @@ exports.targetProgress = asyncHandler(async (req, res) => {
     }
 
     // 📊 Get actual sales
-    const actualRes = await query(
+    const actualRes = await queryForStore(
+      adminId,
+      storeId,
       `
-      SELECT COALESCE(SUM(total_amount),0) total
-      FROM sales
-      WHERE admin_id=$1
-        AND created_at >= CURRENT_DATE - INTERVAL $2
+      SELECT COALESCE(SUM(total),0) total
+      FROM smartstock_sales
+      WHERE admin_id=$1 AND store_id=$2 AND voided = false
+        AND sale_date >= CURRENT_DATE - $3::interval
       `,
-      [admin_id, interval]
+      [adminId, storeId, interval]
     );
 
     const actual = Number(actualRes.rows[0].total);
@@ -280,22 +334,24 @@ exports.targetProgress = asyncHandler(async (req, res) => {
    🔮 FORECAST NEXT 3 MONTHS (TREND BASED)
 ===================================================== */
 exports.forecast = asyncHandler(async (req, res) => {
-  const { id: admin_id } = req.user;
+  const { adminId, storeId } = getTenant(req);
 
   let history;
   try {
-    history = await query(
+    history = await queryForStore(
+      adminId,
+      storeId,
       `
       SELECT
         DATE_TRUNC('month', sale_date) AS month,
-        SUM(total_amount) AS total
-      FROM sales
-      WHERE admin_id=$1
+        SUM(total) AS total
+      FROM smartstock_sales
+      WHERE admin_id=$1 AND store_id=$2 AND voided = false
       GROUP BY month
       ORDER BY month DESC
       LIMIT 6
       `,
-      [admin_id]
+      [adminId, storeId]
     );
   } catch (err) {
     return res.status(503).json([]);
@@ -317,19 +373,21 @@ exports.forecast = asyncHandler(async (req, res) => {
    🚨 PROFIT LEAK DETECTOR
 ===================================================== */
 exports.profitLeaks = asyncHandler(async (req, res) => {
-  const { id: admin_id } = req.user;
+  const { adminId, storeId } = getTenant(req);
 
   const leaks = [];
 
   try {
-    const lowMargin = await query(
+    const lowMargin = await queryForStore(
+      adminId,
+      storeId,
       `
       SELECT name, retail_price, wholesale_price
       FROM items
-      WHERE admin_id=$1
+      WHERE admin_id=$1 AND store_id=$2 AND deleted = false
         AND retail_price < wholesale_price * 1.1
       `,
-      [admin_id]
+      [adminId, storeId]
     );
 
     if (lowMargin.rows.length) {
@@ -339,19 +397,25 @@ exports.profitLeaks = asyncHandler(async (req, res) => {
       });
     }
 
-    const highExpenses = await query(
+    const profitResult = await queryForStore(
+      adminId,
+      storeId,
+      `SELECT COALESCE(SUM(gross_profit),0) AS gross_profit
+       FROM smartstock_sales
+       WHERE admin_id=$1 AND store_id=$2 AND voided = false`,
+      [adminId, storeId]
+    );
+    const highExpenses = await queryForStore(
+      adminId,
+      storeId,
       `
       SELECT expense_type, SUM(amount) AS total
-      FROM expenses
-      WHERE admin_id=$1
+      FROM smartstock_expenses
+      WHERE admin_id=$1 AND store_id=$2
       GROUP BY expense_type
-      HAVING SUM(amount) > 0.4 * (
-        SELECT COALESCE(SUM(total_profit),0)
-        FROM sales
-        WHERE admin_id=$1
-      )
+      HAVING SUM(amount) > 0.4 * $3
       `,
-      [admin_id]
+      [adminId, storeId, Number(profitResult.rows[0].gross_profit)]
     );
 
     if (highExpenses.rows.length) {
@@ -372,12 +436,12 @@ exports.profitLeaks = asyncHandler(async (req, res) => {
 ===================================================== */
 exports.exportCSV = asyncHandler(async (req, res) => {
   const { table } = req.params;
-  const { id: admin_id } = req.user;
+  const { adminId, storeId } = getTenant(req);
 
   const allowedTables = {
-    sales: "sales",
-    expenses: "expenses",
-    employees: "employees",
+    sales: "smartstock_sales",
+    expenses: "smartstock_expenses",
+    employees: "smartstock_employees",
   };
 
   if (!allowedTables[table]) {
@@ -387,16 +451,18 @@ exports.exportCSV = asyncHandler(async (req, res) => {
 
   let result;
   try {
-    result = await query(
-      `SELECT * FROM ${allowedTables[table]} WHERE admin_id=$1`,
-      [admin_id]
+    result = await queryForStore(
+      adminId,
+      storeId,
+      `SELECT * FROM ${allowedTables[table]}
+       WHERE admin_id=$1 AND store_id=$2`,
+      [adminId, storeId]
     );
   } catch (err) {
     return res.status(503).json({ message: "Export unavailable offline" });
   }
 
-  const parser = new Parser();
-  const csv = parser.parse(result.rows);
+  const csv = toSafeCsv(result.rows);
 
   res.header("Content-Type", "text/csv");
   res.attachment(`${table}.csv`);
@@ -409,7 +475,7 @@ exports.exportCSV = asyncHandler(async (req, res) => {
 ===================================================== */
 exports.generateAutoTarget = asyncHandler(async (req, res) => {
   const { period } = req.body; // 'daily', 'weekly', 'monthly'
-  const { id: admin_id } = req.user;
+  const { adminId, storeId } = getTenant(req);
 
   if (!["daily", "weekly", "monthly"].includes(period)) {
     res.status(400);
@@ -423,7 +489,7 @@ exports.generateAutoTarget = asyncHandler(async (req, res) => {
   else if (period === "monthly") interval = "1 month";
 
   // Decide whether to use local SQLite or Postgres
-  const isOffline = !process.env.POSTGRES_ONLINE; // set this in your env when offline
+  const isOffline = !dbStatus().connected;
 
   let totalSales = 0;
 
@@ -433,8 +499,9 @@ exports.generateAutoTarget = asyncHandler(async (req, res) => {
       const row = await sqlite.get(
         `SELECT COALESCE(SUM(total),0) AS total
          FROM offline_sales
-         WHERE adminId=? AND createdAt >= datetime('now', '-${interval}')`,
-        [admin_id]
+        WHERE adminId=? AND storeId=?
+          AND createdAt >= datetime('now', ?)`,
+        [adminId, storeId, `-${interval}`]
       );
       totalSales = Number(row.total || 0);
 
@@ -454,7 +521,7 @@ exports.generateAutoTarget = asyncHandler(async (req, res) => {
       const insert = await sqlite.run(
         `INSERT INTO local_sales_targets (adminId, period, targetAmount)
          VALUES (?, ?, ?)`,
-        [admin_id, period, Math.round(totalSales * 1.1)]
+        [adminId, period, Math.round(totalSales * 1.1)]
       );
 
       return res.json({
@@ -462,33 +529,44 @@ exports.generateAutoTarget = asyncHandler(async (req, res) => {
         message: `Auto target generated locally for ${period}`,
         target: {
           id: insert.lastInsertRowid,
-          adminId: admin_id,
+          adminId,
           period,
           targetAmount: Math.round(totalSales * 1.1),
         },
       });
     } else {
       // Online Postgres
-      const salesRes = await query(
+      const salesRes = await queryForStore(
+        adminId,
+        storeId,
         `
-        SELECT COALESCE(SUM(total_amount),0) AS total
-        FROM sales
-        WHERE admin_id=$1
-          AND created_at >= CURRENT_DATE - INTERVAL '${interval}'
+        SELECT COALESCE(SUM(total),0) AS total
+        FROM smartstock_sales
+        WHERE admin_id=$1 AND store_id=$2 AND voided = false
+          AND sale_date >= CURRENT_DATE - $3::interval
         `,
-        [admin_id]
+        [adminId, storeId, interval]
       );
       totalSales = Number(salesRes.rows[0].total);
 
       const targetAmount = Math.round(totalSales * 1.1);
 
-      const insertRes = await query(
+      const validFrom = new Date();
+      const validTo = new Date(validFrom);
+      validTo.setDate(validTo.getDate() +
+        (period === "daily" ? 1 : period === "weekly" ? 7 : 30));
+      const insertRes = await queryForStore(
+        adminId,
+        storeId,
         `
-        INSERT INTO sales_targets (admin_id, period, target_amount)
-        VALUES ($1, $2, $3)
+        INSERT INTO smartstock_sales_targets (
+          admin_id, store_id, period, target_amount, baseline_avg,
+          growth_factor, valid_from, valid_to
+        )
+        VALUES ($1, $2, $3, $4, $5, 0.1, $6, $7)
         RETURNING *
         `,
-        [admin_id, period, targetAmount]
+        [adminId, storeId, period, targetAmount, totalSales, validFrom, validTo]
       );
 
       return res.json({

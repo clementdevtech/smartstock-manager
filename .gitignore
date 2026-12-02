@@ -15,3 +15,15 @@ release/
 
 # resource files
 resources/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!client/.env.production
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore

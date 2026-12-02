@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { api } from "../utils/api";
+import AuthExperienceShell from "../components/AuthExperienceShell";
 
 export default function ResetPasswordPage() {
   const { token } = useParams();
@@ -44,18 +45,17 @@ export default function ResetPasswordPage() {
   };
 
   return (
-    <div className="flex justify-center items-center min-h-screen bg-gray-100 p-4">
-      <div className="bg-white shadow-lg rounded-lg p-6 w-full max-w-md">
-        <h2 className="text-2xl font-bold mb-4 text-center">
-          Reset Password
-        </h2>
+    <AuthExperienceShell>
+      <div className="mx-auto w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:p-8">
+        <h2 className="mb-2 text-2xl font-bold">Reset password</h2>
+        <p className="mb-6 text-sm text-slate-500">Choose a new password for your account.</p>
 
         <form onSubmit={handleReset}>
           <label className="block mb-1 font-medium">New Password</label>
           <div className="relative mb-4">
             <input
               type={showNew ? "text" : "password"}
-              className="w-full border rounded p-2 pr-10"
+              className="w-full rounded-xl border border-slate-200 bg-white p-3 pr-10 dark:border-slate-700 dark:bg-slate-950"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               required
@@ -73,7 +73,7 @@ export default function ResetPasswordPage() {
           <div className="relative mb-4">
             <input
               type={showConfirm ? "text" : "password"}
-              className="w-full border rounded p-2 pr-10"
+              className="w-full rounded-xl border border-slate-200 bg-white p-3 pr-10 dark:border-slate-700 dark:bg-slate-950"
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
               required
@@ -89,7 +89,7 @@ export default function ResetPasswordPage() {
 
           <button
             disabled={loading}
-            className="w-full bg-purple-600 text-white py-2 rounded hover:bg-purple-700"
+            className="w-full rounded-xl bg-emerald-600 py-3 font-semibold text-white hover:bg-emerald-700"
           >
             {loading ? "Updating..." : "Change Password"}
           </button>
@@ -101,6 +101,6 @@ export default function ResetPasswordPage() {
           </p>
         )}
       </div>
-    </div>
+    </AuthExperienceShell>
   );
 }

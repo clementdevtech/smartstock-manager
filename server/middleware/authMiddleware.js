@@ -1,6 +1,9 @@
 const jwt = require("jsonwebtoken");
 const { query } = require("../config/db"); // Postgres
 const db = require("../sqlite"); // SQLite (offline)
+const { parsePermissions } = require("../utils/staffAccess");
+const { ensureStaffAccessTable } = require("../services/staffAccessService");
+const { requirePageAccess } = require("./pageAccess");
 
 /* =====================================================
    AUTH MIDDLEWARE (HYBRID: SUPABASE + CUSTOM JWT)
@@ -42,22 +45,32 @@ const protect = async (req, res, next) => {
     const email = decoded.email || null;
 
     let user = null;
+    let authSource = null;
 
     /* ===============================
        4️⃣ POSTGRES LOOKUP (ONLINE)
     =============================== */
     if (userId) {
       try {
+        await ensureStaffAccessTable(query);
         const result = await query(
-          `SELECT u.id, u.name, u.email, u.role, s.id AS "storeId"
+          `SELECT u.id, u.name, u.email,
+                  COALESCE(sa.role, u.role) AS role,
+                  COALESCE(s.id::text, sa.store_id) AS "storeId",
+                  COALESCE(s.name, staff_store.name) AS "storeName",
+                  sa.admin_id AS "adminId",
+                  sa.permissions
            FROM users u
            LEFT JOIN stores s ON s.admin_id = u.id
+           LEFT JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
+           LEFT JOIN stores staff_store ON staff_store.id::text = sa.store_id
            WHERE u.id = $1`,
           [userId]
         );
 
         if (result.rows.length) {
           user = result.rows[0];
+          authSource = "postgres";
         }
       } catch (err) {
         console.warn(
@@ -67,18 +80,33 @@ const protect = async (req, res, next) => {
       }
     }
 
+    if (authSource === "postgres" && user?.role?.toLowerCase() === "admin" && !user.storeId) {
+      const storeResult = await query(
+        `INSERT INTO stores (name, admin_id)
+         VALUES ($1, $2)
+         RETURNING id`,
+        [user.name || user.email || "Store", user.id]
+      );
+      user.storeId = storeResult.rows[0]?.id;
+      if (!user.storeId) throw new Error("Could not provision a store for this admin");
+    }
+
     /* ===============================
        5️⃣ SQLITE FALLBACK (OFFLINE)
     =============================== */
     if (!user && email) {
       try {
         const local = await db.get(
-          `SELECT id, email, storeName AS name, role, storeId, adminId
+          `SELECT id, email, COALESCE(name, storeName) AS name,
+                  staffRole AS role, storeId, adminId, permissions
            FROM local_users WHERE email = ?`,
           [email.toLowerCase()]
         );
 
-        if (local) user = local;
+        if (local) {
+          user = local;
+          authSource = "sqlite";
+        }
       } catch (err) {
         console.warn("⚠️ SQLite lookup failed:", err.message);
       }
@@ -86,7 +114,7 @@ const protect = async (req, res, next) => {
 
     /* A verified token can authorize a cached session while Postgres is offline. */
     if (!user) {
-      if (!userId || !["admin", "user"].includes(decoded.role)) {
+      if (!userId || !["admin", "superadmin", "user", "store_manager", "employee"].includes(decoded.role)) {
         return res.status(401).json({ message: "Invalid token claims" });
       }
       user = {
@@ -97,6 +125,7 @@ const protect = async (req, res, next) => {
         storeId: decoded.storeId || null,
         adminId: decoded.adminId || userId,
       };
+      authSource = "token";
     }
 
     /* ===============================
@@ -104,11 +133,13 @@ const protect = async (req, res, next) => {
     =============================== */
     req.user = {
       ...user,
+      authSource,
       adminId: user.adminId || user.id,
       storeId: user.storeId || decoded.storeId || null,
+      permissions: parsePermissions(user.permissions),
     };
 
-    next();
+    return requirePageAccess(req, res, next);
   } catch (err) {
     console.error("❌ Auth middleware error:", err.message);
 

@@ -2,9 +2,11 @@ const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 
-const { query } = require("../config/db"); // PostgreSQL (Supabase)
+const { query, getPool } = require("../config/db"); // PostgreSQL (Supabase)
 const db = require("../sqlite");            // SQLite (offline)
 const sendEmail = require("../utils/email");
+const { parsePermissions } = require("../utils/staffAccess");
+const { ensureStaffAccessTable } = require("../services/staffAccessService");
 
 /* =====================================================
    🔐 HELPERS
@@ -15,7 +17,8 @@ const generateToken = (user) => {
     role: user.role
   };
 
-  // Only include storeId if it exists
+  if (user.email) payload.email = user.email;
+  if (user.adminId) payload.adminId = user.adminId;
   if (user.storeId) {
     payload.storeId = user.storeId;
   }
@@ -57,7 +60,7 @@ exports.sendVerificationEmail = async (req, res) => {
     const { email } = req.body;
     if (!email) return res.status(400).json({ message: "Email required" });
 
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(crypto.randomInt(100000, 1000000));
 
     await query(`DELETE FROM verification_codes WHERE email = $1`, [email]);
 
@@ -165,7 +168,6 @@ exports.verifyEmailCode = async (req, res) => {
    4️⃣ VALIDATE PRODUCT KEY
 ===================================================== */
 exports.validateProductKey = async (req, res) => {
-  console.log("Validating product key");
   try {
     const key = req.query.productKey;
 
@@ -187,31 +189,48 @@ exports.validateProductKey = async (req, res) => {
 exports.assignProductKeyToEmail = async (req, res) => {
   try {
     const { email, productKey } = req.body;
-    const key = productKey;
+    if (!email || !productKey) {
+      return res.status(400).json({ message: "Email and product key required" });
+    }
 
-    const result = await query(
-      `
-      UPDATE product_keys
-      SET used = true, assigned_email = $1
-      WHERE key = $2 AND used = false
-      `,
-      [email, key]
-    );
+    const normalizedEmail = email.toLowerCase().trim();
+    const pool = getPool();
+    const client = await pool.connect();
 
-    if (!result.rowCount)
-      return res.status(400).json({ message: "Invalid or used key" });
+    try {
+      await client.query("BEGIN");
 
-    await query(
-      `
-      INSERT INTO licensed_users (email, product_key, activated)
-      VALUES ($1,$2,true)
-      ON CONFLICT (email)
-      DO UPDATE SET
-        activated = true,
-        activated_at = now()
-      `,
-      [email, key]
-    );
+      const result = await client.query(
+        `UPDATE product_keys
+         SET used = true, assigned_email = $1
+         WHERE key = $2 AND used = false
+         RETURNING key`,
+        [normalizedEmail, productKey]
+      );
+
+      if (!result.rowCount) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ message: "Invalid or used key" });
+      }
+
+      await client.query(
+        `INSERT INTO licensed_users (email, product_key, activated)
+         VALUES ($1,$2,true)
+         ON CONFLICT (email)
+         DO UPDATE SET
+           product_key = EXCLUDED.product_key,
+           activated = true,
+           activated_at = now()`,
+        [normalizedEmail, productKey]
+      );
+
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
 
     res.json({ success: true });
   } catch {
@@ -272,71 +291,94 @@ exports.register = async (req, res) => {
         return res.status(400).json({ message: "Product key required" });
       }
 
+      const normalizedEmail = email.toLowerCase().trim();
+      const pool = getPool();
+      const client = await pool.connect();
 
-      // Validate invite code if provided
-      if (inviteCode) {
-        const invite = await query(
-          `SELECT 1 FROM invite_codes WHERE code = $1 AND used = false`,
-          [inviteCode]
+      try {
+        await client.query("BEGIN");
+
+        const keyResult = await client.query(
+          `UPDATE product_keys
+           SET used = true, assigned_email = $1
+           WHERE key = $2 AND used = false
+           RETURNING key`,
+          [normalizedEmail, productKey]
         );
-        if (!invite.rowCount) {
-          return res.status(400).json({ message: "Invalid invite code" });
+        if (!keyResult.rowCount) {
+          await client.query("ROLLBACK");
+          return res.status(400).json({ message: "Invalid or used product key" });
         }
-      }
 
-      // Insert admin user with logo
-      const result = await query(
-        `
-        INSERT INTO users (name, email, phone, password, role, logo_url)
-        VALUES ($1, $2, $3, $4, 'admin', $5)
-        RETURNING *
-        `,
-        [storeName, email, phone, hashed, logoUrl || null]
-      );
-      const adminUser = result.rows[0];
+        if (inviteCode) {
+          const inviteResult = await client.query(
+            `UPDATE invite_codes
+             SET used = true
+             WHERE code = $1 AND used = false
+             RETURNING code`,
+            [inviteCode]
+          );
+          if (!inviteResult.rowCount) {
+            await client.query("ROLLBACK");
+            return res.status(400).json({ message: "Invalid invite code" });
+          }
+        }
 
-      // Mark product key as used and save email
-      await query(
-        `UPDATE product_keys SET used = true, assigned_email = $1 WHERE key = $2`,
-        [email, productKey]
-      );
-      
-      // Mark invite code as used
-      if (inviteCode) {
-        await query(`UPDATE invite_codes SET used = true WHERE code = $1`, [inviteCode]);
-      }
+        const result = await client.query(
+          `INSERT INTO users (name, email, phone, password, role, logo_url)
+           VALUES ($1, $2, $3, $4, 'admin', $5)
+           RETURNING *`,
+          [storeName, normalizedEmail, phone, hashed, logoUrl || null]
+        );
+        const adminUser = result.rows[0];
 
-      // Create store
-      const storeResult = await query(
-        `
-        INSERT INTO stores (name, admin_id)
-        VALUES ($1, $2)
-        RETURNING id
-        `,
-        [storeName, adminUser.id]
-      );
-      const storeId = storeResult.rows[0].id;
+        await client.query(
+          `INSERT INTO licensed_users (email, product_key, activated, activated_at)
+           VALUES ($1, $2, true, now())
+           ON CONFLICT (email)
+           DO UPDATE SET
+             product_key = EXCLUDED.product_key,
+             activated = true,
+             activated_at = now()`,
+          [normalizedEmail, productKey]
+        );
 
-      // Insert default business settings
-      await query(
-        `
-        INSERT INTO business_settings (store_id, admin_id, currency, tax_rate)
-        VALUES ($1, $2, $3, $4)
-        `,
-        [storeId, adminUser.id, 'USD', 0.15] // default: USD and 15% tax
-      );
+        const storeResult = await client.query(
+          `INSERT INTO stores (name, admin_id)
+           VALUES ($1, $2)
+           RETURNING id`,
+          [storeName, adminUser.id]
+        );
+        const storeId = storeResult.rows[0].id;
 
-      return res.json({
-          user: {
-             ...adminUser,
-                  storeId
-             },
-               role: "admin",
-               token: generateToken({
-                   ...adminUser,
-                   storeId
-                })
+        await client.query(
+          `INSERT INTO business_settings (store_id, admin_id, currency, tax_rate)
+           VALUES ($1, $2, $3, $4)`,
+          [storeId, adminUser.id, 'USD', 0.15]
+        );
+
+        await client.query("COMMIT");
+
+        const user = {
+          id: adminUser.id,
+          name: adminUser.name,
+          email: adminUser.email,
+          role: adminUser.role,
+          storeId,
+          isSuperAdmin: adminUser.role === "superadmin",
+        };
+
+        return res.json({
+          user,
+          role: "admin",
+          token: generateToken(user),
         });
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
       }
 
     /* =====================================================
@@ -375,22 +417,44 @@ exports.register = async (req, res) => {
 ===================================================== */
 exports.loginUser = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
+    if (
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !email.trim() ||
+      !password
+    ) {
+      return res.status(400).json({ message: "Email and password required" });
+    }
+
+    const normalizedEmail = email.toLowerCase().trim();
 
     /* =====================================================
        1️⃣ POSTGRES FIRST (ADMINS ONLY)
     ===================================================== */
-    const pg = await query(
-      `
-      SELECT 
-        u.*,
-        s.id AS store_id
-      FROM users u
-      LEFT JOIN stores s ON s.admin_id = u.id
-      WHERE u.email = $1
-      `,
-      [email]
-    );
+    let pg = { rowCount: 0, rows: [] };
+    try {
+      await ensureStaffAccessTable(query);
+      pg = await query(
+        `
+        SELECT 
+          u.*,
+          s.id AS store_id,
+          s.name AS store_name,
+          sa.role AS staff_role,
+          sa.admin_id AS staff_admin_id,
+          sa.store_id AS staff_store_id,
+          sa.permissions AS staff_permissions
+        FROM users u
+        LEFT JOIN stores s ON s.admin_id = u.id
+        LEFT JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
+        WHERE u.email = $1
+        `,
+        [normalizedEmail]
+      );
+    } catch (err) {
+      console.warn("⚠️ PostgreSQL login lookup failed, falling back to SQLite:", err.message);
+    }
 
     if (pg.rowCount) {
       const user = pg.rows[0];
@@ -416,9 +480,14 @@ exports.loginUser = async (req, res) => {
 
       const userWithStore = {
         id: user.id,
+        name: user.name,
         email: user.email,
-        role: user.role,
-        storeId: user.store_id
+        role: user.staff_role || user.role,
+        storeId: user.staff_store_id || user.store_id,
+        storeName: user.store_name,
+        adminId: user.staff_admin_id || (user.role === "admin" ? user.id : undefined),
+        permissions: parsePermissions(user.staff_permissions),
+        isSuperAdmin: user.role === "superadmin",
       };
 
       return res.json({
@@ -434,7 +503,7 @@ exports.loginUser = async (req, res) => {
     ===================================================== */
     const local = db.get(
       `SELECT * FROM local_users WHERE email = ?`,
-      [email]
+      [normalizedEmail]
     );
 
     if (!local) {
@@ -453,17 +522,20 @@ exports.loginUser = async (req, res) => {
       return res.status(400).json({ message: "Invalid credentials" });
     }
 
-    // ✅ NO storeId for local users
     const user = {
       id: local.id,
+      name: local.name || local.storeName,
       email: local.email,
-      role: "user"
+      role: local.staffRole || "user",
+      adminId: local.adminId || local.id,
+      storeId: local.storeId || "default-store",
+      permissions: parsePermissions(local.permissions),
     };
 
     return res.json({
       user,
-      role: "user",
-      token: generateToken(user) // storeId will be undefined
+      role: user.role,
+      token: generateToken(user)
     });
 
   } catch (err) {
@@ -476,25 +548,15 @@ exports.loginUser = async (req, res) => {
    9️⃣ GET CURRENT USER (ME)
 ===================================================== */ 
 exports.getMe = async (req, res) => {
-  const userId = req.user.id;
-
-  const result = await query(
-    `
-    SELECT 
-      u.*,
-      s.id AS store_id
-    FROM users u
-    LEFT JOIN stores s ON s.admin_id = u.id
-    WHERE u.id = $1
-    `,
-    [userId]
-  );
-
-  const user = result.rows[0];
-
   res.json({
-    ...user,
-    storeId: user.store_id
+    id: req.user.id,
+    name: req.user.name,
+    email: req.user.email,
+    role: req.user.role,
+    storeId: req.user.storeId,
+    adminId: req.user.adminId,
+    permissions: req.user.permissions,
+    isSuperAdmin: req.user.role === "superadmin",
   });
 };
 
@@ -511,7 +573,7 @@ exports.requestPasswordReset = async (req, res) => {
     if (!pg.rowCount && !local)
       return res.status(400).json({ message: "Email not found" });
 
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = String(crypto.randomInt(100000, 1000000));
 
     await query(`DELETE FROM verification_codes WHERE email = $1`, [email]);
 
@@ -563,8 +625,6 @@ exports.verifyResetCode = async (req, res) => {
 exports.resetPassword = async (req, res) => {
   try {
     const { token, newPassword } = req.body;
-
-    console.log("🔁 Resetting password with token:", req.body);
 
     if (!token || !newPassword) {
       return res.status(400).json({ message: "Token and password required" });

@@ -1,4 +1,4 @@
-name: SmartStock Desktop – Multi Platform Build
+name: SmartStock Production Release
 
 on:
   push:
@@ -7,7 +7,145 @@ on:
   workflow_dispatch:
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Verify release configuration is present
+        if: vars.VITE_API_URL == '' || vars.VITE_ANDROID_APP_URL == ''
+        run: |
+          echo "::error::Set VITE_API_URL and VITE_ANDROID_APP_URL in GitHub Actions variables."
+          exit 1
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm ci
+      - name: Install client dependencies
+        run: npm ci --prefix client
+      - name: Install backend dependencies
+        run: npm ci --prefix server
+      - name: Run client tests
+        run: npm test --prefix client
+      - name: Run backend tests
+        run: npm test --prefix server
+      - name: Verify production API, database, and Android CORS
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
+        run: npm run release:preflight
+
+  android:
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0"
+      - name: Install Android signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEY_ALIAS" || \
+                -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "::error::All Android signing secrets must be configured before building."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/smartstock-release.jks"
+          chmod 600 "$RUNNER_TEMP/smartstock-release.jks"
+          if [[ ! -s "$RUNNER_TEMP/smartstock-release.jks" ]]; then
+            echo "::error::Decoded Android signing keystore is empty."
+            exit 1
+          fi
+          if ! keytool -list \
+              -keystore "$RUNNER_TEMP/smartstock-release.jks" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD \
+              -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Android signing keystore, password, or alias is invalid."
+            exit 1
+          fi
+      - name: Install dependencies
+        run: npm ci
+      - name: Install client dependencies
+        run: npm ci --prefix client
+      - name: Build Android web assets
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
+        run: npm run mobile:build
+      - name: Set Android release version
+        id: version
+        shell: bash
+        run: |
+          version_code=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "name=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+      - name: Build signed Android App Bundle
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/smartstock-release.jks
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: >
+          ./android/gradlew
+          -p android
+          bundleRelease
+          -PandroidVersionCode=${{ steps.version.outputs.code }}
+          -PandroidVersionName=${{ steps.version.outputs.name }}
+      - name: Validate signed Android bundle and calculate checksum
+        shell: bash
+        run: |
+          bundle=android/app/build/outputs/bundle/release/app-release.aab
+          if [[ ! -s "$bundle" ]]; then
+            echo "::error::Android release bundle was not generated."
+            exit 1
+          fi
+          if ! jarsigner -verify -verbose -certs "$bundle" > "$RUNNER_TEMP/aab-signature.txt" 2>&1 ||
+             ! grep -Fq "jar verified." "$RUNNER_TEMP/aab-signature.txt"; then
+            echo "::error::Android release bundle signature validation failed."
+            exit 1
+          fi
+          sha256sum "$bundle" | tee "$bundle.sha256"
+          cat "$bundle.sha256" >> "$GITHUB_STEP_SUMMARY"
+      - name: Store validated Android bundle as a CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartstock-android-${{ steps.version.outputs.name }}
+          path: |
+            android/app/build/outputs/bundle/release/app-release.aab
+            android/app/build/outputs/bundle/release/app-release.aab.sha256
+          if-no-files-found: error
+
   build:
+    needs: preflight
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -16,7 +154,6 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      # ⬇️ Checkout repo
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -27,30 +164,81 @@ jobs:
           node-version: 20
           cache: "npm"
 
-      # ⬇️ Install dependencies
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+      - name: Install client dependencies
+        run: npm ci --prefix client
 
-      # ⬇️ Build client (Vite/React/etc)
-      - name: Build client
-        run: npm run build:client
-
-      # ⬇️ Build Electron app
-      - name: Build Electron
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set desktop release version
+        id: version
+        shell: bash
         run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            npm run build:win
-          elif [[ "$RUNNER_OS" == "Linux" ]]; then
-            npm run build:linux
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
           else
-            npm run build:mac
+            version="1.0.${GITHUB_RUN_NUMBER}"
           fi
+          echo "name=$version" >> "$GITHUB_OUTPUT"
 
-      # ⬇️ Upload artifacts (optional but useful)
+      - name: Verify Windows symbolic-link privilege
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'smartstock-symlink-target.txt'
+          $link = Join-Path $env:RUNNER_TEMP 'smartstock-symlink-check'
+          try {
+            Set-Content -LiteralPath $target -Value 'symlink test' -NoNewline
+            New-Item -ItemType SymbolicLink -Path $link -Target $target -ErrorAction Stop | Out-Null
+            if ((Get-Content -LiteralPath $link -Raw) -ne 'symlink test') {
+              throw 'The Windows symlink check returned unexpected content.'
+            }
+          } catch {
+            Write-Error 'This Windows runner lacks symbolic-link creation privilege required by Electron Builder.'
+            throw
+          } finally {
+            Remove-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Align package version with release
+        env:
+          APP_VERSION: ${{ steps.version.outputs.name }}
+        shell: bash
+        run: npm version "$APP_VERSION" --no-git-tag-version --allow-same-version
+
+      - name: Build Windows desktop app
+        if: runner.os == 'Windows'
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+        run: npm run build:win -- --publish never
+      - name: Validate Windows installer and calculate checksum
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath dist -Filter 'SmartStock-POS-Setup-*.exe' -File)
+          if ($installers.Count -ne 1 -or $installers[0].Length -le 0) {
+            throw 'Expected exactly one non-empty SmartStock Windows installer.'
+          }
+          $installer = $installers[0]
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
+          $checksumPath = $installer.FullName + '.sha256'
+          Set-Content -LiteralPath $checksumPath -Value ($hash + '  ' + $installer.Name) -Encoding ASCII
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($hash + '  ' + $installer.Name)
+
+      - name: Build Linux desktop app
+        if: runner.os == 'Linux'
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+        run: npm run build:linux -- --publish never
+
+      - name: Build macOS desktop app
+        if: runner.os == 'macOS'
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+        run: npm run build:mac -- --publish never
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: smartstock-${{ runner.os }}
+          name: smartstock-${{ runner.os }}-${{ steps.version.outputs.name }}
           path: dist/

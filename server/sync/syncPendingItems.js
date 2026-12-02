@@ -1,5 +1,6 @@
 const sqlite = require("../sqlite");
 const { query } = require("../config/db");
+const { queryForStore } = require("../services/storeDatabase");
 
 /* =====================================================
    ONLINE CHECK
@@ -73,7 +74,8 @@ async function syncPendingItems() {
 
   for (const item of pendingItems) {
     try {
-      await syncSingleItem(item);
+      const result = await syncSingleItem(item);
+      if (result?.conflict) continue;
 
       sqlite.run(`
         UPDATE local_items
@@ -81,7 +83,9 @@ async function syncPendingItems() {
             retry_count = 0,
             last_synced_at = CURRENT_TIMESTAMP
         WHERE id = ?
-      `, [item.id]);
+          AND adminId = ?
+          AND storeId = ?
+      `, [item.id, item.adminId, item.storeId]);
 
     } catch (err) {
       console.error("❌ Sync failed for item:", item.sku, err.message);
@@ -90,8 +94,8 @@ async function syncPendingItems() {
         sqlite.run(`
           UPDATE local_items
           SET retry_count = COALESCE(retry_count, 0) + 1
-          WHERE id = ?
-        `, [item.id]);
+          WHERE id = ? AND adminId = ? AND storeId = ?
+        `, [item.id, item.adminId, item.storeId]);
       } catch {
         // Heal & continue
         healLocalItemsSchema();
@@ -110,40 +114,47 @@ async function syncSingleItem(item) {
      CREATE
   ============================ */
   if (!item.postgres_id && !item.deleted) {
-    const { rows } = await query(
+    const { rows } = await queryForStore(item.adminId, item.storeId,
   `
   INSERT INTO items (
-    sku, name, category, unit,
-    wholesale_price, retail_price,
-    quantity, low_stock_threshold,
-    batch_number, expiry_date,
-    admin_id, store_id,
-    created_by, -- 🔥 ADD THIS
+    sku, barcode, name, category, unit, stock_unit, selling_unit,
+    units_per_package, package_unit, min_sale_qty, sale_step,
+    wholesale_price, retail_price, cost_price,
+    quantity, low_stock_threshold, batch_number, expiry_date,
+    storage_location, supplier, admin_id, store_id, created_by,
     version, last_device_id
   ) VALUES (
-    $1,$2,$3,$4,
-    $5,$6,$7,$8,
-    $9,$10,
-    $11,$12,
-    $13, -- 🔥 NEW
-    1,$14
+    $1,$2,$3,$4,$5,$6,$7,
+    $8,$9,$10,$11,$12,$13,$14,
+    $15,$16,$17,$18,$19,$20,$21,$22,$23,
+    1,$24
   )
   RETURNING id, version
   `,
   [
     item.sku,
+    item.barcode || item.sku,
     item.name,
     item.category,
     item.stock_unit || "pcs",
+    item.stock_unit || "pcs",
+    item.selling_unit || item.stock_unit || "pcs",
+    Number(item.units_per_package || 1),
+    item.package_unit || null,
+    Number(item.min_sale_qty || 1),
+    Number(item.sale_step || 1),
     Number(item.wholesale_price || 0),
     Number(item.retail_price || 0),
+    Number(item.cost_price || 0),
     item.quantity,
     Number(item.low_stock_threshold || 5),
     item.batch_number || null,
     item.expiry_date || null,
+    item.storage_location || null,
+    JSON.stringify(item.supplier ? { name: item.supplier } : {}),
     item.adminId,
     item.storeId,
-    item.adminId,        // 🔥 created_by FIX
+    item.adminId,
     item.device_id || null
   ]
 );
@@ -151,8 +162,8 @@ async function syncSingleItem(item) {
     sqlite.run(`
       UPDATE local_items
       SET postgres_id = ?, version = ?
-      WHERE id = ?
-    `, [rows[0].id, rows[0].version, item.id]);
+      WHERE id = ? AND adminId = ? AND storeId = ?
+    `, [rows[0].id, rows[0].version, item.id, item.adminId, item.storeId]);
 
     return;
   }
@@ -161,27 +172,31 @@ async function syncSingleItem(item) {
      DELETE
   ============================ */
   if (item.deleted) {
-    await query(
+    await queryForStore(item.adminId, item.storeId,
       `
       UPDATE items
       SET deleted = true,
           version = version + 1,
           last_device_id = $1
       WHERE id = $2
+        AND admin_id = $3
+        AND store_id = $4
       `,
-      [item.device_id || null, item.postgres_id]
+      [item.device_id || null, item.postgres_id, item.adminId, item.storeId]
     );
 
-    sqlite.run(`DELETE FROM local_items WHERE id = ?`, [item.id]);
+    sqlite.run(`DELETE FROM local_items WHERE id = ? AND adminId = ? AND storeId = ?`,
+      [item.id, item.adminId, item.storeId]);
     return;
   }
 
   /* ============================
      CONFLICT CHECK
   ============================ */
-  const { rows } = await query(
-    `SELECT version FROM items WHERE id = $1`,
-    [item.postgres_id]
+  const { rows } = await queryForStore(item.adminId, item.storeId,
+    `SELECT version FROM items
+     WHERE id = $1 AND admin_id = $2 AND store_id = $3`,
+    [item.postgres_id, item.adminId, item.storeId]
   );
 
   if (!rows.length) {
@@ -192,34 +207,71 @@ async function syncSingleItem(item) {
     sqlite.run(`
       UPDATE local_items
       SET syncStatus = 'conflict'
-      WHERE id = ?
-    `, [item.id]);
-    return;
+      WHERE id = ? AND adminId = ? AND storeId = ?
+    `, [item.id, item.adminId, item.storeId]);
+    return { conflict: true };
   }
 
   /* ============================
      SAFE UPDATE
   ============================ */
-  const result = await query(
+  const result = await queryForStore(item.adminId, item.storeId,
     `
     UPDATE items
     SET quantity = $1,
         wholesale_price = $2,
         retail_price = $3,
+        cost_price = $4,
+        sku = $5,
+        barcode = $6,
+        name = $7,
+        category = $8,
+        stock_unit = $9,
+        selling_unit = $10,
+        unit = $9,
+        units_per_package = $11,
+        package_unit = $12,
+        min_sale_qty = $13,
+        sale_step = $14,
+        low_stock_threshold = $15,
+        batch_number = $16,
+        expiry_date = $17,
+        storage_location = $18,
+        supplier = $19::jsonb,
         version = version + 1,
         updated_at = now(),
-        last_device_id = $4
-    WHERE id = $5
-      AND version = $6
+        last_device_id = $20
+    WHERE id = $21
+      AND version = $22
+      AND admin_id = $23
+      AND store_id = $24
     RETURNING version
     `,
     [
       item.quantity,
       Number(item.wholesale_price || 0),
       Number(item.retail_price || 0),
+      Number(item.cost_price || 0),
+      item.sku,
+      item.barcode || item.sku,
+      item.name,
+      item.category || "general",
+      item.stock_unit || "pcs",
+      item.selling_unit || item.stock_unit || "pcs",
+      Number(item.units_per_package || 1),
+      item.package_unit || null,
+      Number(item.min_sale_qty || 1),
+      Number(item.sale_step || 1),
+      Number(item.low_stock_threshold || 5),
+      item.batch_number || null,
+      item.expiry_date || null,
+      item.storage_location || null,
+      JSON.stringify(item.supplier ? { name: item.supplier } : {}),
       item.device_id || null,
       item.postgres_id,
-      item.version
+      item.version,
+      item.adminId,
+      item.storeId
     ]
   );
 
@@ -230,8 +282,8 @@ async function syncSingleItem(item) {
   sqlite.run(`
     UPDATE local_items
     SET version = ?
-    WHERE id = ?
-  `, [result.rows[0].version, item.id]);
+    WHERE id = ? AND adminId = ? AND storeId = ?
+  `, [result.rows[0].version, item.id, item.adminId, item.storeId]);
 }
 
 /* =====================================================
@@ -244,5 +296,6 @@ function startSyncWorker() {
 
 module.exports = {
   syncPendingItems,
+  syncSingleItem,
   startSyncWorker
 };

@@ -9,6 +9,9 @@
     "node": "^20.11.0 || ^22.0.0 || ^23.0.0 || ^24.0.0 || ^25.0.0"
   },
   "devDependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
     "concurrently": "^9.2.1",
     "cross-env": "^7.0.3",
     "electron": "^40.4.1",
@@ -46,13 +49,18 @@
   },
   "scripts": {
     "dev:client": "cd client && npm run dev",
+    "predev": "npm run rebuild:electron",
     "dev": "concurrently -k \"npm run dev:client\" \"wait-on http://localhost:5173 && electron .\"",
-    "build:client": "cd client && npm run build",
+    "build:client": "cd client && npm run build && cd .. && node scripts/validate-client-assets.mjs",
+    "mobile:build": "npm run build:client && npx cap sync android",
+    "mobile:sync": "npx cap sync android",
+    "mobile:android": "npx cap open android",
+    "release:preflight": "node scripts/check-production-api.mjs",
     "rebuild:electron": "electron-builder install-app-deps",
     "build": "npm run build:client && npm run rebuild:electron && electron-builder",
-    "build:win": "npm run build:client && npm run rebuild:electron && electron-builder --win --publish always",
-    "build:linux": "npm run build:client && npm run rebuild:electron && electron-builder --linux --publish always",
-    "build:mac": "npm run build:client && npm run rebuild:electron && electron-builder --mac --publish always",
+    "build:win": "npm run build:client && npm run rebuild:electron && electron-builder --win",
+    "build:linux": "npm run build:client && npm run rebuild:electron && electron-builder --linux",
+    "build:mac": "npm run build:client && npm run rebuild:electron && electron-builder --mac",
     "postinstall": "electron-builder install-app-deps",
     "clear-cache": "node electron/clear-cache.js"
   },
@@ -61,8 +69,8 @@
     "productName": "SmartStock POS",
     "asar": true,
     "asarUnpack": [
+      "**/*.node",
       "server/**/*",
-      "node_modules/**/*",
       "client/dist/**/*"
     ],
     "directories": {
@@ -73,7 +81,22 @@
       "electron/**/*",
       "client/dist/**/*",
       "server/**/*",
-      "package.json"
+      "package.json",
+      "!server/.env",
+      "!server/.env.*",
+      "!server/**/.env",
+      "!server/**/.env.*",
+      "!server/**/*.env",
+      "!server/**/*.env.*",
+      "!server/**/*.pem",
+      "!server/**/*.key",
+      "!server/**/*.p12",
+      "!server/**/*.pfx",
+      "!server/**/*.db",
+      "!server/**/*.db-*",
+      "!server/**/*.sqlite",
+      "!server/**/*.sqlite3",
+      "!server/uploads/**/*"
     ],
     "publish": [
       {
@@ -84,7 +107,7 @@
       }
     ],
     "win": {
-      "icon": "build/icon.ico",
+      "icon": "electron/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -111,7 +134,7 @@
       "artifactName": "SmartStock-POS-${version}-${arch}.${ext}"
     },
     "mac": {
-      "icon": "build/icon.icns",
+      "icon": "electron/icon.icns",
       "target": [
         {
           "target": "dmg",

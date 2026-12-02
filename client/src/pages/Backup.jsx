@@ -3,6 +3,7 @@ import axios from 'axios';
 import { Download, Upload, DatabaseBackup } from 'lucide-react';
 import Toast from '../components/Toast';
 import Modal from '../components/Modal';
+import { apiUrl } from '../utils/api';
 
 const Backup = () => {
   const [toast, setToast] = useState(null);
@@ -16,7 +17,7 @@ const Backup = () => {
   const handleExport = async () => {
     try {
       setLoading(true);
-      const res = await axios.get('/api/backup/export', {
+      const res = await axios.get(apiUrl('/api/backup/export'), {
         headers,
         responseType: 'blob',
       });
@@ -46,7 +47,7 @@ const Backup = () => {
 
     try {
       setLoading(true);
-      const res = await axios.post('/api/backup/import', formData, { headers });
+      const res = await axios.post(apiUrl('/api/backup/import'), formData, { headers });
       setToast({
         message: `${res.data.importedItems} items & ${res.data.importedSales} sales restored!`,
         type: 'success',

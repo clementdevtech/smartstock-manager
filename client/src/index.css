@@ -91,6 +91,60 @@ body {
   font-family: 'Inter', sans-serif;
   margin: 0;
   padding: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+}
+
+html,
+#root {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.mobile-app-header {
+  min-height: calc(4rem + env(safe-area-inset-top) + 0.5rem);
+  padding-top: calc(env(safe-area-inset-top) + 0.5rem);
+  padding-bottom: 0.5rem;
+}
+
+.mobile-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.app-shell-content {
+  padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 1024px) {
+  .app-shell-content {
+    padding-bottom: 0;
+  }
+}
+
+.app-main {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+}
+
+.app-main > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+img,
+video,
+canvas,
+iframe {
+  max-width: 100%;
 }
 
 ::-webkit-scrollbar {
@@ -111,12 +165,36 @@ button:hover {
 input,
 select,
 textarea {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
   border-radius: 6px;
   border: 1px solid hsl(var(--input));
   padding: 0.5rem 0.75rem;
   font-size: 0.95rem;
   background-color: hsl(var(--input));
   color: hsl(var(--foreground));
+}
+
+input[type="file"] {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.5rem;
+}
+
+input::file-selector-button {
+  max-width: 100%;
+  margin-right: 0.5rem;
+}
+
+@media (max-width: 640px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
 h1,

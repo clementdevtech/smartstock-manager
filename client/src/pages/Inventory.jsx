@@ -11,10 +11,15 @@ import {
 } from "lucide-react";
 import Modal from "../components/Modal";
 import Toast from "../components/Toast";
-import { api } from "../utils/api";
+import { api, apiUrl } from "../utils/api";
 import { useBusiness } from "../context/BusinessContext";
 import CameraScanner from "../components/CameraScanner";
-const API_BASE = import.meta.env.VITE_API_URL;
+import {
+  buildInventoryPayload,
+  findDuplicateInventorySku,
+  normalizeInventoryForForm,
+  normalizeInventoryItem,
+} from "../utils/inventory";
 
 /* =====================================================
    Dynamic Default Form Based On Business Type
@@ -53,34 +58,6 @@ const getDefaultForm = (businessType) => {
 /* =====================================================
    Normalize API Item For Form (handles legacy and new fields)
 ===================================================== */
-const normalizeForForm = (item, businessType) => ({
-  ...getDefaultForm(businessType),
-
-  name: item.name || "",
-  sku: item.sku || "",
-  supplier: item.supplier || "",
-
-  costPrice: item.costPrice ?? item.cost_price ?? "",
-  retailPrice: item.retailPrice ?? item.retail_price ?? "",
-  wholesalePrice: item.wholesalePrice ?? item.wholesale_price ?? "",
-
-  quantity: item.quantity ?? "",
-  lowStockThreshold: item.lowStockThreshold ?? 5,
-
-  stockUnit: item.stockUnit || "pcs",
-  sellingUnit: item.sellingUnit || "pcs",
-
-  unitsPerPackage: item.unitsPerPackage ?? 1,
-  packageUnit: item.packageUnit || "",
-
-  minSaleQty: item.minSaleQty ?? 1,
-  saleStep: item.saleStep ?? 1,
-
-  batchNumber: item.batchNumber || "",
-  storageLocation: item.storageLocation || "",
-});
-
-
 const UNIT_OPTIONS = [
   { value: "pcs", label: "Pieces" },
   { value: "kg", label: "Kilograms" },
@@ -120,29 +97,6 @@ const Inventory = () => {
   /* =====================================================
      Fetch Inventory (Hybrid-safe)
   ===================================================== */
-  const normalizeItem = (i) => ({
-  ...i,
-
-  /* PRICE SYSTEM */
-  retailPrice: Number(i.retail_price ?? i.retailPrice ?? 0),
-  wholesalePrice: Number(i.wholesale_price ?? i.wholesalePrice ?? 0),
-  costPrice: Number(i.cost_price ?? i.costPrice ?? 0),
-
-  /* STOCK */
-  quantity: Number(i.quantity ?? 0),
-
-  /* SALE RULES */
-  minSaleQty: Number(i.min_sale_qty ?? i.minSaleQty ?? 1),
-  saleStep: Number(i.sale_step ?? i.saleStep ?? 1),
-
-  /* UNIT SYSTEM */
-  unitsPerPackage: Number(i.units_per_package ?? i.unitsPerPackage ?? 1),
-
-  stockUnit: i.stock_unit ?? i.stockUnit ?? "pcs",
-  sellingUnit: i.selling_unit ?? i.sellingUnit ?? "pcs",
-  packageUnit: i.package_unit ?? i.packageUnit ?? null,
-});
-
 const fetchItems = async () => {
   try {
 
@@ -150,7 +104,7 @@ const fetchItems = async () => {
 
     const res = await api(`/api/items?storeId=${storeId}`, "GET");
 
-    const normalized = (Array.isArray(res) ? res : []).map(normalizeItem);
+    const normalized = (Array.isArray(res) ? res : []).map(normalizeInventoryItem);
 
     setItems(normalized);
 
@@ -236,10 +190,6 @@ const handleSubmit = async (e) => {
   e.preventDefault();
 
   try {
-    /* ================================
-       ENTERPRISE VALIDATION
-    ================================= */
-
     if (!storeId) {
       return setToast({
         message: "Store not configured. Please select a store.",
@@ -247,73 +197,15 @@ const handleSubmit = async (e) => {
       });
     }
 
-    if (Number(formData.wholesalePrice) < 0)
-      return setToast({ message: "Wholesale price cannot be negative", type: "error" });
-
-    if (Number(formData.retailPrice) < 0)
-      return setToast({ message: "Retail price cannot be negative", type: "error" });
-
-    if (Number(formData.quantity) < 0)
-      return setToast({ message: "Quantity cannot be negative", type: "error" });
-
-    /* ================================
-       DUPLICATE SKU PROTECTION
-    ================================= */
-
-    if (formData.sku) {
-      const duplicate = items.find(
-        (i) =>
-          i.sku === formData.sku &&
-          i._id !== editingItem?._id &&
-          i.storeId === storeId
-      );
-
-      if (duplicate) {
-        return setToast({
-          message: "This barcode already exists in this store",
-          type: "error",
-        });
-      }
+    const payloadResult = buildInventoryPayload(formData, businessType, storeId);
+    if (payloadResult.error) {
+      return setToast({ message: payloadResult.error, type: "error" });
     }
+    const payload = payloadResult.data;
 
-    if (Number(formData.minSaleQty) < 1)
-  return setToast({
-    message: "Minimum sale quantity must be at least 1",
-    type: "error",
-  });
-
-if (Number(formData.saleStep) < 1)
-  return setToast({
-    message: "Sale step must be at least 1",
-    type: "error",
-  });
-
-    /* ================================
-       NORMALIZE NUMBERS
-    ================================= */
-
-    const payload = {
-  ...formData,
-
-  costPrice: Number(formData.costPrice),
-  retailPrice: Number(formData.retailPrice),
-  wholesalePrice: Number(formData.wholesalePrice),
-
-  quantity: Number(formData.quantity),
-
-  unitsPerPackage: Number(formData.unitsPerPackage || 1),
-
-  lowStockThreshold: Number(formData.lowStockThreshold || 0),
-
-  /* NEW FLEXIBLE PACKAGING SYSTEM */
-
-  packageUnit: formData.packageUnit || null,
-  minSaleQty: Number(formData.minSaleQty || 1),
-  saleStep: Number(formData.saleStep || 1),
-
-  businessType,
-  storeId,
-};
+    if (findDuplicateInventorySku(items, payload.sku, editingItem, storeId)) {
+      return setToast({ message: "This SKU or barcode already exists in this store", type: "error" });
+    }
 
     /* ================================
        SAVE ITEM
@@ -323,6 +215,7 @@ if (Number(formData.saleStep) < 1)
 
     if (editingItem) {
       savedItem = await api(`/api/items/${editingItem.id}?storeId=${storeId}`, "PUT", payload);
+      if (!savedItem?.id) throw new Error("The updated item was not returned by the server");
 
       setToast({
         message: "Item updated successfully",
@@ -330,13 +223,14 @@ if (Number(formData.saleStep) < 1)
       });
 
       /* OPTIMISTIC UPDATE */
-      setItems((prev) =>
-        prev.map((i) =>
-          (i._id || i.id) === (editingItem._id || editingItem.id) ? { ...i, ...payload } : i
-        )
-      );
+      setItems((prev) => prev.map((item) =>
+        String(item._id || item.id) === String(editingItem._id || editingItem.id)
+          ? normalizeInventoryItem({ ...item, ...payload })
+          : item
+      ));
     } else {
       savedItem = await api(`/api/items?storeId=${storeId}`, "POST", payload);
+      if (!savedItem?.id) throw new Error("The created item was not returned by the server");
 
       setToast({
         message: "Item added successfully",
@@ -344,10 +238,7 @@ if (Number(formData.saleStep) < 1)
       });
 
       /* OPTIMISTIC INSERT */
-      setItems((prev) => [
-        savedItem || { id: crypto.randomUUID(), ...payload },
-        ...prev,
-      ]);
+      setItems((prev) => [normalizeInventoryItem(savedItem), ...prev]);
     }
 
     /* ================================
@@ -411,7 +302,7 @@ const handleCSVImport = async (file) => {
     setImporting(true);
 
     const res = await fetch(
-      `${API_BASE}/api/items/import/csv?storeId=${storeId}`,
+      apiUrl(`/api/items/import/csv?storeId=${encodeURIComponent(storeId)}`),
       {
         method: "POST",
         headers: {
@@ -464,18 +355,18 @@ const handleCSVImport = async (file) => {
      UI
   ===================================================== */
   return (
-    <div className="p-4 space-y-6">
+    <div className="min-w-0 space-y-6 p-3 sm:p-4">
       {/* Header */}
       {/* Header */}
-<div className="flex justify-between items-center">
-  <h1 className="text-2xl font-bold flex items-center gap-2">
+<div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+  <h1 className="flex min-w-0 items-center gap-2 text-xl font-bold sm:text-2xl">
     <Package className="text-blue-600" />
     Inventory ({businessType})
   </h1>
 
-  <div className="flex gap-2">
+  <div className="flex flex-wrap gap-2">
     {/* CSV Import */}
-    <label className="flex items-center gap-2 bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg cursor-pointer">
+    <label className="flex min-h-11 items-center gap-2 rounded-lg bg-green-600 px-3 py-2 text-sm text-white hover:bg-green-700 sm:px-4 sm:text-base">
       {importing ? <Loader2 className="animate-spin" size={18} /> : <Package size={18} />}
       Import CSV
       <input
@@ -489,11 +380,11 @@ const handleCSVImport = async (file) => {
     {/* Add Item */}
     <button
       onClick={() => {
-        setEditingItem(i);
-        setFormData(normalizeForForm(i, businessType));
+        setEditingItem(null);
+        setFormData(getDefaultForm(businessType));
         setShowModal(true);
       }}
-      className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg"
+      className="flex min-h-11 items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm text-white hover:bg-blue-700 sm:px-4 sm:text-base"
     >
       <PlusCircle size={18} /> Add Item
     </button>
@@ -604,7 +495,7 @@ const handleCSVImport = async (file) => {
                       <button
                         onClick={() => {
                           setEditingItem(i);
-                          setFormData({ ...getDefaultForm(businessType), ...i });
+                          setFormData(normalizeInventoryForForm(i, businessType, getDefaultForm));
                           setShowModal(true);
                         }}
                         className="text-blue-600"
@@ -690,7 +581,7 @@ const InventoryForm = ({
   onChange={(e) =>
   setFormData({
     ...formData,
-    quantity: e.target.value === "" ? "" : Number(e.target.value),
+    name: e.target.value,
   })
 }
   
@@ -763,15 +654,27 @@ const InventoryForm = ({
 
 {/* Pharmacy */}
 {businessType === "pharmacy" && (
-
-  <input
-    value={formData.batchNumber || ""}
-    onChange={(e) =>
-      setFormData({ ...formData, batchNumber: e.target.value })
-    }
-    placeholder="Batch Number"
-    className="w-full p-2 border rounded-md"
-  />
+  <div className="grid gap-3 sm:grid-cols-2">
+    <input
+      value={formData.batchNumber || ""}
+      onChange={(e) =>
+        setFormData({ ...formData, batchNumber: e.target.value })
+      }
+      placeholder="Batch Number"
+      className="w-full p-2 border rounded-md"
+    />
+    <label className="block text-sm">
+      Expiry date
+      <input
+        type="date"
+        value={formData.expiryDate || ""}
+        onChange={(e) =>
+          setFormData({ ...formData, expiryDate: e.target.value })
+        }
+        className="mt-1 w-full p-2 border rounded-md"
+      />
+    </label>
+  </div>
 
 )}
 
@@ -790,7 +693,7 @@ const InventoryForm = ({
 )}
 
 {/* Pricing */}
-<div className="grid grid-cols-3 gap-3">
+<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 
   <input
     type="number"
@@ -828,7 +731,7 @@ const InventoryForm = ({
 </div>
 
 {/* Stock */}
-<div className="grid grid-cols-3 gap-3">
+<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 
   <input
     type="number"
@@ -871,7 +774,7 @@ const InventoryForm = ({
 </div>
 
 {/* Packaging System */}
-<div className="grid grid-cols-3 gap-3">
+<div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 
   <select
     value={formData.sellingUnit}
@@ -916,7 +819,7 @@ const InventoryForm = ({
 </div>
 
 {/* Retail Rules */}
-<div className="grid grid-cols-2 gap-3">
+<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 
   <input
     type="number"

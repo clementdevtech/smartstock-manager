@@ -1,0 +1,161 @@
+import { useCallback, useEffect, useState } from "react";
+import { BarChart3 } from "lucide-react";
+import {
+  Bar,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+  BarChart,
+} from "recharts";
+import { api } from "../../utils/api";
+
+const CHART_COLORS = ["#059669", "#10b981", "#34d399", "#047857", "#6ee7b7", "#065f46"];
+
+const dateString = (date) => {
+  const offset = date.getTimezoneOffset() * 60_000;
+  return new Date(date.getTime() - offset).toISOString().slice(0, 10);
+};
+
+const currencyAmount = (currency, value) =>
+  `${currency} ${Number(value || 0).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
+export default function AdminAnalytics() {
+  const [rows, setRows] = useState([]);
+  const [dailySales, setDailySales] = useState([]);
+  const [paymentBreakdown, setPaymentBreakdown] = useState([]);
+  const [selectedCurrency, setSelectedCurrency] = useState("");
+  const [range, setRange] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const refresh = useCallback(async () => {
+    const now = new Date();
+    const from = dateString(new Date(now.getFullYear(), now.getMonth(), 1));
+    const to = dateString(now);
+    setLoading(true);
+    setError("");
+    try {
+      const result = await api(`/api/reports/financial?from=${from}&to=${to}`, "GET");
+      setRows(result.byCurrency || []);
+      setDailySales(result.dailySales || []);
+      setPaymentBreakdown(result.paymentBreakdown || []);
+      setSelectedCurrency((current) => current || result.byCurrency?.[0]?.currency || "");
+      setRange({ from: result.from, to: result.to });
+    } catch (err) {
+      setError(err.message || "Could not load business analytics");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const currencies = rows.map((row) => row.currency);
+  const revenueSeries = dailySales
+    .filter((row) => row.currency === selectedCurrency)
+    .map((row) => ({
+      ...row,
+      date: String(row.date).slice(5),
+      revenue: Number(row.revenue || 0),
+    }));
+  const paymentSeries = paymentBreakdown
+    .filter((row) => row.currency === selectedCurrency)
+    .map((row) => ({
+      name: row.paymentMethod || "other",
+      value: Number(row.collected || 0),
+    }))
+    .filter((row) => row.value > 0);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  return (
+    <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6">
+      <div className="flex items-center gap-3">
+        <BarChart3 className="text-emerald-600" size={21} />
+        <div>
+          <h2 className="font-bold">This month at a glance</h2>
+          <p className="text-xs text-slate-500">
+            {range ? `${range.from} to ${range.to}` : "Store sales and cash-flow indicators"}
+          </p>
+        </div>
+      </div>
+      {currencies.length > 1 && (
+        <label className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-medium">Chart currency</span>
+          <select
+            value={selectedCurrency}
+            onChange={(event) => setSelectedCurrency(event.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-950"
+          >
+            {currencies.map((currency) => <option key={currency} value={currency}>{currency}</option>)}
+          </select>
+        </label>
+      )}
+      {loading && rows.length === 0 && <p className="text-sm text-slate-500">Loading analytics…</p>}
+      {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{error}</p>}
+      {!loading && !error && rows.length === 0 && (
+        <p className="text-sm text-slate-500">No financial activity recorded for this month.</p>
+      )}
+      {rows.map((row) => (
+        <div key={row.currency} className="grid gap-3 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-2 xl:grid-cols-5">
+          <div><p className="text-xs text-slate-500">Revenue · {row.currency}</p><p className="mt-1 font-bold">{currencyAmount(row.currency, row.revenue)}</p></div>
+          <div><p className="text-xs text-slate-500">Collected</p><p className="mt-1 font-bold">{currencyAmount(row.currency, row.collected)}</p></div>
+          <div><p className="text-xs text-slate-500">Net profit</p><p className={`mt-1 font-bold ${row.netProfit < 0 ? "text-rose-600" : "text-emerald-700 dark:text-emerald-300"}`}>{currencyAmount(row.currency, row.netProfit)}</p></div>
+          <div><p className="text-xs text-slate-500">Receivables</p><p className="mt-1 font-bold">{currencyAmount(row.currency, row.receivables)}</p></div>
+          <div><p className="text-xs text-slate-500">Transactions</p><p className="mt-1 font-bold">{Number(row.transactions || 0).toLocaleString()}</p></div>
+        </div>
+      ))}
+      {rows.length > 0 && (
+        <div className="grid min-w-0 gap-4 xl:grid-cols-2">
+          <div className="min-w-0 rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+            <h3 className="mb-3 text-sm font-semibold">Daily sales · {selectedCurrency}</h3>
+            {revenueSeries.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-500">No sales in this date range.</p>
+            ) : (
+              <div className="h-64 min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={revenueSeries} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" />
+                    <XAxis dataKey="date" minTickGap={20} tick={{ fontSize: 11 }} />
+                    <YAxis width={48} tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(value) => currencyAmount(selectedCurrency, value)} />
+                    <Bar dataKey="revenue" name="Revenue" fill="#059669" radius={[5, 5, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+          <div className="min-w-0 rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+            <h3 className="mb-3 text-sm font-semibold">Collections by payment method · {selectedCurrency}</h3>
+            {paymentSeries.length === 0 ? (
+              <p className="py-8 text-center text-sm text-slate-500">No payment collections in this date range.</p>
+            ) : (
+              <div className="h-64 min-w-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie data={paymentSeries} dataKey="value" nameKey="name" innerRadius="48%" outerRadius="76%" paddingAngle={3}>
+                      {paymentSeries.map((entry, index) => (
+                        <Cell key={entry.name} fill={CHART_COLORS[index % CHART_COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip formatter={(value) => currencyAmount(selectedCurrency, value)} />
+                    <Legend />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

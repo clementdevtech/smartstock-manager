@@ -5,5 +5,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
 
   checkUpdates: () => ipcRenderer.invoke("check-for-updates"),
 
-  installUpdate: () => ipcRenderer.send("install-update")
+  installUpdate: () => ipcRenderer.send("install-update"),
+  setSplashEnabled: (enabled) => ipcRenderer.invoke("set-splash-enabled", enabled),
+  openPaymentUrl: (url) => ipcRenderer.invoke("open-payment-url", url),
+  openMobileDownloadUrl: (url) => ipcRenderer.invoke("open-mobile-download-url", url)
 });

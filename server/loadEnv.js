@@ -1,5 +1,6 @@
 const fs = require("fs");
 const crypto = require("crypto");
+const path = require("path");
 const dotenv = require("dotenv");
 
 const ENV_ALIASES = {
@@ -18,6 +19,7 @@ const ENV_ALIASES = {
   ZOHO_REFRESH_TOKEN: ["ZOHO_REFRESH_TOKEN"],
   POSTGRES_ONLINE: ["SMARTSTOCK_POSTGRES_ONLINE", "POSTGRES_ONLINE"],
   PGSSL: ["SMARTSTOCK_PGSSL", "PGSSL"],
+  PGSSL_CA: ["SMARTSTOCK_PGSSL_CA", "PGSSL_CA"],
   PGSSL_REJECT_UNAUTHORIZED: ["SMARTSTOCK_PGSSL_REJECT_UNAUTHORIZED", "PGSSL_REJECT_UNAUTHORIZED"],
 };
 
@@ -42,11 +44,12 @@ function applyAliases() {
 
 module.exports = function loadEnv() {
   const explicitEnvPath = process.env.SMARTSTOCK_ENV_PATH || process.env.ENV_PATH;
-  if (explicitEnvPath) {
-    if (!fs.existsSync(explicitEnvPath)) {
-      throw new Error(`Configured env file not found: ${explicitEnvPath}`);
-    }
-    dotenv.config({ path: explicitEnvPath });
+  const envPath = explicitEnvPath || path.join(__dirname, ".env");
+  if (explicitEnvPath && !fs.existsSync(envPath)) {
+    throw new Error(`Configured env file not found: ${explicitEnvPath}`);
+  }
+  if (fs.existsSync(envPath)) {
+    dotenv.config({ path: envPath });
   }
 
   applyAliases();

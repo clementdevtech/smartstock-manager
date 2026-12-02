@@ -7,6 +7,8 @@ import { AuthContext } from "../context/AuthContext";
 import { login } from "../services/auth";
 import { useToast } from "../hooks/use-toast";
 import { Link } from "react-router-dom";
+import { getStaffHomePath } from "../config/staffAccess";
+import AuthExperienceShell from "../components/AuthExperienceShell";
 
 import {
   Card,
@@ -57,10 +59,12 @@ export default function Login() {
       /**
        * SPA-safe navigation (NO PAGE RELOAD)
        */
-      if (res.user.role === "admin") {
+      if (res.user.role?.toLowerCase() === "superadmin") {
+        navigate("/super-admin", { replace: true });
+      } else if (res.user.role?.toLowerCase() === "admin") {
         navigate("/dashboard", { replace: true });
       } else {
-        navigate("/pos", { replace: true });
+        navigate(getStaffHomePath(res.user), { replace: true });
       }
 
     } catch (err) {
@@ -77,59 +81,63 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background text-foreground p-4">
+    <AuthExperienceShell>
       <motion.div
         initial={{ opacity: 0, y: 50 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5 }}
-        className="w-full max-w-md"
+        className="mx-auto w-full max-w-md"
       >
-        <Card className="shadow-xl rounded-2xl border border-border bg-card text-card-foreground">
+        <Card className="rounded-3xl border border-border bg-card text-card-foreground shadow-xl shadow-slate-950/5">
           <CardHeader>
             <CardTitle className="text-center text-2xl font-semibold">
-              SmartStock Login
+              Welcome back
             </CardTitle>
+            <p className="text-center text-sm text-muted-foreground">Sign in to continue to your workspace.</p>
           </CardHeader>
 
           <form onSubmit={handleSubmit(onSubmit)}>
             <CardContent className="space-y-6">
 
               {/* Email */}
-              <div className="relative">
+              <label className="block space-y-2 text-sm font-medium">
+                <span>Email address</span>
                 <input
                   {...register("email")}
+                  id="login-email"
                   type="email"
                   required
-                  className="peer w-full px-3 py-4 bg-input border border-border rounded-xl outline-none focus:ring-2 focus:ring-emerald-500"
+                  autoComplete="username"
+                  placeholder="you@business.com"
+                  className="w-full rounded-xl border border-border bg-input px-3 py-3.5 outline-none transition focus:ring-2 focus:ring-emerald-500"
                 />
-                <label className="absolute left-3 top-3 text-muted-foreground transition-all
-                  peer-focus:-top-6 peer-focus:text-sm peer-focus:text-emerald-600
-                  peer-valid:-top-6 peer-valid:text-sm">
-                  Email Address
-                </label>
-              </div>
+              </label>
 
               {/* Password */}
-              <div className="relative">
+              <label className="block space-y-2 text-sm font-medium">
+                <span>Password</span>
+                <div className="relative">
                 <input
                   {...register("password")}
+                  id="login-password"
                   type={showPass ? "text" : "password"}
                   required
-                  className="peer w-full px-3 py-4 bg-input border border-border rounded-xl outline-none focus:ring-2 focus:ring-emerald-500"
+                  autoComplete="current-password"
+                  placeholder="Enter your password"
+                  className="w-full rounded-xl border border-border bg-input px-3 py-3.5 pr-12 outline-none transition focus:ring-2 focus:ring-emerald-500"
                 />
-                <label className="absolute left-3 top-3 text-muted-foreground transition-all
-                  peer-focus:-top-6 peer-focus:text-sm peer-focus:text-emerald-600
-                  peer-valid:-top-6 peer-valid:text-sm">
-                  Password
-                </label>
 
-                <div
-                  className="absolute right-3 top-3 text-muted-foreground cursor-pointer"
-                  onClick={() => setShowPass(!showPass)}
+                <button
+                  type="button"
+                  aria-label={showPass ? "Hide password" : "Show password"}
+                  className="absolute right-3 top-3 text-muted-foreground"
+                  onClick={() => setShowPass((visible) => !visible)}
                 >
                   {showPass ? <EyeOff size={20} /> : <Eye size={20} />}
+                </button>
                 </div>
-              </div>
+
+              </label>
 
               {/* Remember Me */}
               <div className="flex items-center justify-between">
@@ -142,7 +150,7 @@ export default function Login() {
                   <span className="text-muted-foreground">Remember me</span>
                 </label>
 
-                <Link to="/forgot-password" className="text-emerald-600 text-sm" >Forgot password?</Link>
+                <Link to="/forgot-password" className="text-sm font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400" >Forgot password?</Link>
               </div>
 
             </CardContent>
@@ -151,7 +159,7 @@ export default function Login() {
               <Button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                className="w-full bg-emerald-600 font-semibold text-white hover:bg-emerald-700"
               >
                 {loading && <Loader2 className="animate-spin mr-2" size={18} />}
                 {loading ? "Logging in..." : "Login"}
@@ -159,12 +167,12 @@ export default function Login() {
 
               <p className="text-sm text-center text-muted-foreground">
                 Don’t have an account?{" "}
-                <Link to="/register" className="text-emerald-600 text-sm">Create account</Link>
+                <Link to="/register" className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">Create account</Link>
               </p>
             </CardFooter>
           </form>
         </Card>
       </motion.div>
-    </div>
+    </AuthExperienceShell>
   );
 }

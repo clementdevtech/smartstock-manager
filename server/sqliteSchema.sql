@@ -5,11 +5,17 @@ CREATE TABLE IF NOT EXISTS local_users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   email TEXT UNIQUE,
   password TEXT,
+  name TEXT,
   storeName TEXT,
+  staffRole TEXT NOT NULL DEFAULT 'user',
+  permissions TEXT NOT NULL DEFAULT '[]',
+  storeId TEXT,
+  adminId TEXT,
   phone TEXT,
   country TEXT,
   logoUrl TEXT,
-  createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updatedAt TIMESTAMP
 );
 
 -- ------------------------------

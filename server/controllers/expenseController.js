@@ -1,6 +1,7 @@
 const asyncHandler = require("express-async-handler");
 const crypto = require("crypto");
 const db = require("../sqlite");
+const syncExpenses = require("../sync/syncExpenses");
 
 const getTenant = (req) => ({
   adminId: req.user.adminId || req.user.id,
@@ -77,11 +78,13 @@ exports.createExpense = asyncHandler(async (req, res) => {
     res.status(409);
     throw new Error("Expense ID is already used by another business record");
   }
+  await syncExpenses({ tenant: { adminId, storeId } });
   res.status(201).json({ success: true, expense: saved });
 });
 
 exports.getExpenses = asyncHandler(async (req, res) => {
   const { adminId, storeId } = getTenant(req);
+  await syncExpenses({ tenant: { adminId, storeId } });
   res.json(db.all(
     `SELECT * FROM local_expenses WHERE adminId = ? AND storeId = ? ORDER BY dueDate DESC, createdAt DESC`,
     [adminId, storeId]
@@ -130,7 +133,14 @@ exports.payExpense = asyncHandler(async (req, res) => {
     }
   });
 
-  res.json({ success: true, expense: db.get("SELECT * FROM local_expenses WHERE id = ?", [expense.id]) });
+  await syncExpenses({ tenant: { adminId, storeId } });
+  res.json({
+    success: true,
+    expense: db.get(
+      "SELECT * FROM local_expenses WHERE id = ? AND adminId = ? AND storeId = ?",
+      [expense.id, adminId, storeId]
+    ),
+  });
 });
 
 exports.createSupplierPayment = asyncHandler(async (req, res) => {
@@ -167,6 +177,7 @@ exports.createSupplierPayment = asyncHandler(async (req, res) => {
     res.status(409);
     throw new Error("Payment ID is already used by another business record");
   }
+  await syncExpenses({ tenant: { adminId, storeId } });
   res.status(201).json({
     success: true,
     payment,
@@ -176,6 +187,7 @@ exports.createSupplierPayment = asyncHandler(async (req, res) => {
 
 exports.getSupplierPayments = asyncHandler(async (req, res) => {
   const { adminId, storeId } = getTenant(req);
+  await syncExpenses({ tenant: { adminId, storeId } });
   res.json(db.all(
     `SELECT * FROM supplier_payments WHERE adminId = ? AND storeId = ? ORDER BY paidAt DESC LIMIT 500`,
     [adminId, storeId]

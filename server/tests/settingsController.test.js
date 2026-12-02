@@ -1,0 +1,216 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const database = require("../config/db");
+const sqlite = require("../sqlite");
+const storeDatabase = require("../services/storeDatabase");
+
+const controllerPath = require.resolve("../controllers/settingsController");
+const originalQuery = database.query;
+const originalSqliteGet = sqlite.get;
+const originalSqliteRun = sqlite.run;
+const originalEnsurePreferences = storeDatabase.ensureControlStorePreferencesSchema;
+const originalQueryForStore = storeDatabase.queryForStore;
+
+function loadController(queryFn) {
+  database.query = queryFn;
+  delete require.cache[controllerPath];
+  return require("../controllers/settingsController");
+}
+
+function createResponse() {
+  return {
+    statusCode: 200,
+    body: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+}
+
+async function invoke(handler, req) {
+  const res = createResponse();
+  let nextError;
+  await handler(req, res, (error) => {
+    nextError = error;
+  });
+  if (nextError) throw nextError;
+  return res;
+}
+
+test("business settings lookup and creation are scoped to the authenticated store", async () => {
+  const statements = [];
+  const controller = loadController(async (sql, params = []) => {
+    statements.push({ sql, params });
+    if (sql.includes("SELECT *")) return { rows: [] };
+    return { rows: [{ id: "settings-1", admin_id: "admin-1", store_id: "store-1" }] };
+  });
+
+  try {
+    const res = await invoke(controller.getBusinessSettings, {
+      user: { id: "admin-1", storeId: "store-1" },
+    });
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.store_id, "store-1");
+    assert.deepEqual(statements[0].params, ["admin-1", "store-1"]);
+    assert.deepEqual(statements[1].params, ["admin-1", "store-1"]);
+    assert.match(statements[0].sql, /WHERE admin_id = \$1 AND store_id = \$2/);
+  } finally {
+    database.query = originalQuery;
+    delete require.cache[controllerPath];
+  }
+});
+
+test("business settings updates constrain reads and writes to the authenticated store", async () => {
+  const statements = [];
+  const controller = loadController(async (sql, params = []) => {
+    statements.push({ sql, params });
+    if (sql.includes("SELECT id")) return { rows: [{ id: "settings-1" }] };
+    return { rows: [{ id: "settings-1", name: "Shop", store_id: "store-1" }] };
+  });
+
+  try {
+    const res = await invoke(controller.updateBusinessSettings, {
+      user: { id: "admin-1", storeId: "store-1" },
+      body: { name: "Shop", address: "", phone: "", email: "" },
+    });
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(statements[0].params, ["admin-1", "store-1"]);
+    assert.deepEqual(statements[1].params, [
+      "Shop", "", "", "", "settings-1", "admin-1", "store-1",
+    ]);
+    assert.match(statements[1].sql, /WHERE id = \$5 AND admin_id = \$6 AND store_id = \$7/);
+  } finally {
+    database.query = originalQuery;
+    delete require.cache[controllerPath];
+  }
+});
+
+test("business settings reject requests without a store or with malformed fields", async () => {
+  const statements = [];
+  const controller = loadController(async (...args) => {
+    statements.push(args);
+    return { rows: [] };
+  });
+
+  try {
+    const missingStore = await invoke(controller.getBusinessSettings, {
+      user: { id: "admin-1" },
+    });
+    const invalidEmail = await invoke(controller.updateBusinessSettings, {
+      user: { id: "admin-1", storeId: "store-1" },
+      body: { name: "Shop", address: "", phone: "", email: "not-an-email" },
+    });
+
+    assert.equal(missingStore.statusCode, 400);
+    assert.equal(invalidEmail.statusCode, 400);
+    assert.equal(statements.length, 0);
+  } finally {
+    database.query = originalQuery;
+    delete require.cache[controllerPath];
+  }
+});
+
+test("business type is stored per authenticated store and validates supported types", async () => {
+  const statements = [];
+  let localPreference = null;
+  sqlite.get = () => localPreference;
+  sqlite.run = (_sql, params) => {
+    localPreference = {
+      businessType: params[2],
+      syncStatus: params[3],
+    };
+  };
+  storeDatabase.ensureControlStorePreferencesSchema = async () => {};
+  storeDatabase.queryForStore = async (adminId, storeId, sql, params) => {
+    statements.push({ adminId, storeId, sql, params });
+    if (sql.includes("SELECT business_type")) {
+      return { rows: [{ business_type: "pharmacy" }] };
+    }
+    return { rows: [] };
+  };
+  const controller = loadController(originalQuery);
+
+  try {
+    const fetched = await invoke(controller.getStoreBusinessType, {
+      user: { id: "admin-1", role: "admin", storeId: "store-1" },
+    });
+    assert.deepEqual(fetched.body, { businessType: "pharmacy", syncPending: false });
+    assert.equal(statements[0].adminId, "admin-1");
+    assert.equal(statements[0].storeId, "store-1");
+
+    const updated = await invoke(controller.updateStoreBusinessType, {
+      user: { id: "admin-1", role: "admin", storeId: "store-1" },
+      body: { businessType: "restaurant" },
+    });
+    assert.deepEqual(updated.body, { businessType: "restaurant", syncPending: false });
+    assert.deepEqual(localPreference, { businessType: "restaurant", syncStatus: "synced" });
+    assert.equal(statements.at(-1).params[2], "restaurant");
+
+    const invalid = await invoke(controller.updateStoreBusinessType, {
+      user: { id: "admin-1", role: "admin", storeId: "store-1" },
+      body: { businessType: "unknown" },
+    });
+    assert.equal(invalid.statusCode, 400);
+    assert.equal(statements.length, 2);
+  } finally {
+    database.query = originalQuery;
+    sqlite.get = originalSqliteGet;
+    sqlite.run = originalSqliteRun;
+    storeDatabase.ensureControlStorePreferencesSchema = originalEnsurePreferences;
+    storeDatabase.queryForStore = originalQueryForStore;
+    delete require.cache[controllerPath];
+  }
+});
+
+test("business type changes are admin-only and retained locally while the database is unavailable", async () => {
+  let localPreference = null;
+  sqlite.get = () => localPreference;
+  sqlite.run = (_sql, params) => {
+    localPreference = {
+      businessType: params[2],
+      syncStatus: params[3],
+    };
+  };
+  storeDatabase.ensureControlStorePreferencesSchema = async () => {
+    throw new Error("PostgreSQL not initialized");
+  };
+  const controller = loadController(originalQuery);
+
+  try {
+    const forbidden = await invoke(controller.updateStoreBusinessType, {
+      user: { id: "staff-1", role: "employee", storeId: "store-1" },
+      body: { businessType: "hardware" },
+    });
+    assert.equal(forbidden.statusCode, 403);
+    assert.equal(localPreference, null);
+
+    const saved = await invoke(controller.updateStoreBusinessType, {
+      user: { id: "admin-1", role: "admin", storeId: "store-1" },
+      body: { businessType: "hardware" },
+    });
+    assert.deepEqual(saved.body, { businessType: "hardware", syncPending: true });
+    assert.deepEqual(localPreference, { businessType: "hardware", syncStatus: "pending" });
+  } finally {
+    database.query = originalQuery;
+    sqlite.get = originalSqliteGet;
+    sqlite.run = originalSqliteRun;
+    storeDatabase.ensureControlStorePreferencesSchema = originalEnsurePreferences;
+    storeDatabase.queryForStore = originalQueryForStore;
+    delete require.cache[controllerPath];
+  }
+});
+
+test.after(() => {
+  database.query = originalQuery;
+  sqlite.get = originalSqliteGet;
+  sqlite.run = originalSqliteRun;
+  storeDatabase.ensureControlStorePreferencesSchema = originalEnsurePreferences;
+  storeDatabase.queryForStore = originalQueryForStore;
+});

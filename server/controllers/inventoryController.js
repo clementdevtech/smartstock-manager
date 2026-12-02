@@ -1,6 +1,7 @@
 const asyncHandler = require("express-async-handler");
 const crypto = require("crypto");
 const { query } = require("../config/db");
+const { queryForStore } = require("../services/storeDatabase");
 const sqlite = require("../sqlite");
 const sendEmail = require("../utils/email");
 const csv = require("csv-parser");
@@ -113,10 +114,11 @@ const getItems = asyncHandler(async (req, res) => {
     return res.json(localItems);
   }
 
-  const { rows } = await query(
+  const { rows } = await queryForStore(adminId, storeId,
     `SELECT * FROM items
      WHERE admin_id = $1
      AND store_id = $2
+     AND COALESCE(deleted, false) = false
      ORDER BY updated_at DESC`,
     [adminId, storeId]
   );
@@ -132,6 +134,9 @@ const getItems = asyncHandler(async (req, res) => {
           `UPDATE local_items SET sku = ?, barcode = ?, name = ?, category = ?,
             cost_price = ?, wholesale_price = ?, retail_price = ?, quantity = ?,
             low_stock_threshold = ?, stock_unit = ?, selling_unit = ?,
+            units_per_package = ?, package_unit = ?, min_sale_qty = ?, sale_step = ?,
+            batch_number = ?, expiry_date = ?, storage_location = ?,
+            supplier = ?,
             updatedAt = CURRENT_TIMESTAMP
            WHERE id = ? AND adminId = ? AND storeId = ? AND syncStatus = 'synced'`,
           [remote.sku, remote.barcode || null, remote.name, remote.category || "other",
@@ -139,6 +144,11 @@ const getItems = asyncHandler(async (req, res) => {
             Number(remote.wholesale_price || 0), Number(remote.retail_price || 0),
             Number(remote.quantity || 0), Number(remote.low_stock_threshold || 5),
             remote.stock_unit || remote.unit || "pcs", remote.selling_unit || remote.unit || "pcs",
+            Number(remote.units_per_package || 1), remote.package_unit || null,
+            Number(remote.min_sale_qty || 1), Number(remote.sale_step || 1),
+            remote.batch_number || null, remote.expiry_date || null,
+            remote.storage_location || null,
+            typeof remote.supplier === "string" ? remote.supplier : JSON.stringify(remote.supplier || {}),
             cached.id, adminId, storeId]
         );
       }
@@ -149,14 +159,21 @@ const getItems = asyncHandler(async (req, res) => {
       `INSERT INTO local_items (
         postgres_id, sku, barcode, name, category, cost_price,
         wholesale_price, retail_price, quantity, low_stock_threshold,
-        stock_unit, selling_unit, adminId, storeId, syncStatus
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
+        stock_unit, selling_unit, units_per_package, package_unit,
+        min_sale_qty, sale_step, batch_number, expiry_date, storage_location,
+        supplier, adminId, storeId, syncStatus
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
       [
         String(remote.id), remote.sku, remote.barcode || null, remote.name,
         remote.category || "other", Number(remote.cost_price ?? remote.wholesale_price ?? 0),
         Number(remote.wholesale_price || 0), Number(remote.retail_price || 0),
         Number(remote.quantity || 0), Number(remote.low_stock_threshold || 5),
         remote.stock_unit || remote.unit || "pcs", remote.selling_unit || remote.unit || "pcs",
+        Number(remote.units_per_package || 1), remote.package_unit || null,
+        Number(remote.min_sale_qty || 1), Number(remote.sale_step || 1),
+        remote.batch_number || null, remote.expiry_date || null,
+        remote.storage_location || null,
+        typeof remote.supplier === "string" ? remote.supplier : JSON.stringify(remote.supplier || {}),
         adminId, storeId,
       ]
     );
@@ -177,6 +194,14 @@ const getItems = asyncHandler(async (req, res) => {
       cost_price: Number(local.cost_price || 0),
       retail_price: Number(local.retail_price || 0),
       wholesale_price: Number(local.wholesale_price || 0),
+      units_per_package: Number(local.units_per_package || 1),
+      package_unit: local.package_unit || null,
+      min_sale_qty: Number(local.min_sale_qty || 1),
+      sale_step: Number(local.sale_step || 1),
+      batch_number: local.batch_number || null,
+      expiry_date: local.expiry_date || null,
+      storage_location: local.storage_location || null,
+      supplier: local.supplier || "",
       syncStatus: local.syncStatus,
     };
   });
@@ -196,12 +221,13 @@ const getItemById = asyncHandler(async (req, res) => {
 
   const item = await sqlite.get(
     `SELECT * FROM local_items
-     WHERE postgresId = ?
+     WHERE (CAST(id AS TEXT) = ? OR postgres_id = ?)
      AND adminId = ?
      AND storeId = ?`,
-    [req.params.id, adminId, storeId]
+    [String(req.params.id), String(req.params.id), adminId, storeId]
   );
 
+  if (!item) return res.status(404).json({ message: "Item not found" });
   res.json(item);
 });
 
@@ -228,32 +254,91 @@ const getItemByBarcode = asyncHandler(async (req, res) => {
 ===================================================== */
 
 const normalizeUnit = (unit) => {
-  const map = {
-    piece: "pcs",
-    pieces: "pcs",
-    box: "cartons",
-    bale: "cartons",
-    kg: "kg",
-    liter: "liters",
-  };
-
-  return map[unit?.toLowerCase()] || "pcs";
+  const value = String(unit || "pcs").trim().toLowerCase();
+  const aliases = { piece: "pcs", pieces: "pcs", litre: "liter" };
+  return aliases[value] || value || "pcs";
 };
+
+function validateItemInput(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { error: "Provide valid item details" };
+  }
+  const name = String(data.name || "").trim();
+  const sku = String(data.sku || "").trim();
+  if (!name) return { error: "Item name is required" };
+  if (!sku) return { error: "SKU or barcode is required" };
+
+  const values = {
+    costPrice: Number(data.costPrice ?? data.cost_price ?? 0),
+    wholesalePrice: Number(data.wholesalePrice ?? data.wholesale_price ?? 0),
+    retailPrice: Number(data.retailPrice ?? data.retail_price ?? 0),
+    quantity: Number(data.quantity ?? 0),
+    lowStockThreshold: Number(data.lowStockThreshold ?? data.low_stock_threshold ?? 5),
+    unitsPerPackage: Number(data.unitsPerPackage ?? data.units_per_package ?? 1),
+    minSaleQty: Number(data.minSaleQty ?? data.min_sale_qty ?? 1),
+    saleStep: Number(data.saleStep ?? data.sale_step ?? 1),
+  };
+  if (Object.values(values).some((value) => !Number.isFinite(value))) {
+    return { error: "Enter valid numeric values for item prices and quantities" };
+  }
+  if (values.costPrice < 0 || values.wholesalePrice < 0 || values.retailPrice < 0) {
+    return { error: "Item prices cannot be negative" };
+  }
+  if (values.quantity < 0 || values.lowStockThreshold < 0) {
+    return { error: "Stock and low-stock threshold cannot be negative" };
+  }
+  if (values.unitsPerPackage <= 0 || values.minSaleQty <= 0 || values.saleStep <= 0) {
+    return { error: "Package size, minimum sale quantity, and sale step must be greater than zero" };
+  }
+
+  return {
+    data: {
+      ...data,
+      ...values,
+      name,
+      sku,
+      barcode: String(data.barcode || sku).trim(),
+      category: String(data.category || "general").trim(),
+      stockUnit: normalizeUnit(data.stockUnit || data.stock_unit),
+      sellingUnit: normalizeUnit(data.sellingUnit || data.selling_unit),
+      packageUnit: String(data.packageUnit || data.package_unit || "").trim() || null,
+      batchNumber: String(data.batchNumber || data.batch_number || "").trim() || null,
+      expiryDate: String(data.expiryDate || data.expiry_date || "").trim() || null,
+      storageLocation: String(data.storageLocation || data.storage_location || "").trim() || null,
+      supplier: String(data.supplier || "").trim(),
+    },
+  };
+}
+
+function findDuplicateSku(adminId, storeId, sku, excludedId = null) {
+  return sqlite.get(
+    `SELECT id
+     FROM local_items
+     WHERE adminId = ? AND storeId = ? AND deleted = 0
+       AND UPPER(TRIM(sku)) = UPPER(TRIM(?))
+       AND (? IS NULL OR id != ?)`,
+    [adminId, storeId, sku, excludedId, excludedId],
+  );
+}
 
 const createItem = asyncHandler(async (req, res) => {
   const { adminId, storeId } = getTenant(req);
+  const parsed = validateItemInput(req.body);
+  if (parsed.error) return res.status(400).json({ message: parsed.error });
+  const { data } = parsed;
+  const duplicate = findDuplicateSku(adminId, storeId, data.sku);
+  if (duplicate) return res.status(409).json({ message: "This SKU or barcode already exists in this store" });
 
-  const data = req.body;
-
-  await sqlite.run(
+  const result = await sqlite.run(
     `INSERT INTO local_items (
       sku, barcode, name, category,
       cost_price, wholesale_price, retail_price,
       quantity, low_stock_threshold,
-      stock_unit, selling_unit,
+      stock_unit, selling_unit, units_per_package, package_unit,
+      min_sale_qty, sale_step, batch_number, expiry_date, storage_location, supplier,
       adminId, storeId, syncStatus
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
     [
       data.sku,
       data.barcode,
@@ -266,15 +351,25 @@ const createItem = asyncHandler(async (req, res) => {
       data.lowStockThreshold,
       normalizeUnit(data.stockUnit),
       normalizeUnit(data.sellingUnit),
+      data.unitsPerPackage,
+      data.packageUnit,
+      data.minSaleQty,
+      data.saleStep,
+      data.batchNumber,
+      data.expiryDate,
+      data.storageLocation,
+      data.supplier,
       adminId,
       storeId,
-      "pending",
     ]
   );
 
-  await sendLowStockAlert(data, adminId, storeId);
-
-  res.status(201).json({ message: "Item created" });
+  const item = await sqlite.get(
+    `SELECT * FROM local_items WHERE id = ? AND adminId = ? AND storeId = ?`,
+    [result.lastInsertRowid, adminId, storeId],
+  );
+  await sendLowStockAlert(item, adminId, storeId);
+  res.status(201).json(item);
 });
 
 /* =====================================================
@@ -283,28 +378,67 @@ const createItem = asyncHandler(async (req, res) => {
 
 const updateItem = asyncHandler(async (req, res) => {
   const { adminId, storeId } = getTenant(req);
+  const parsed = validateItemInput(req.body);
+  if (parsed.error) return res.status(400).json({ message: parsed.error });
+  const { data } = parsed;
+  const itemId = String(req.params.id);
+  const existing = await sqlite.get(
+    `SELECT id, postgres_id FROM local_items
+     WHERE (CAST(id AS TEXT) = ? OR postgres_id = ?)
+       AND adminId = ? AND storeId = ? AND deleted = 0
+     ORDER BY CASE WHEN CAST(id AS TEXT) = ? THEN 0 ELSE 1 END
+     LIMIT 1`,
+    [itemId, itemId, adminId, storeId, itemId],
+  );
+  if (!existing) return res.status(404).json({ message: "Item not found" });
 
-  await sqlite.run(
+  const duplicate = findDuplicateSku(adminId, storeId, data.sku, existing.id);
+  if (duplicate) return res.status(409).json({ message: "This SKU or barcode already exists in this store" });
+
+  const result = await sqlite.run(
     `UPDATE local_items
-     SET quantity = ?,
-         retail_price = ?,
-         cost_price = ?,
+     SET sku = ?, barcode = ?, name = ?, category = ?,
+         quantity = ?, retail_price = ?, wholesale_price = ?, cost_price = ?,
+         low_stock_threshold = ?, stock_unit = ?, selling_unit = ?,
+         units_per_package = ?, package_unit = ?, min_sale_qty = ?, sale_step = ?,
+         batch_number = ?, expiry_date = ?, storage_location = ?, supplier = ?,
+         version = COALESCE(version, 1) + 1,
          updatedAt = CURRENT_TIMESTAMP,
          syncStatus = 'pending'
-     WHERE postgresId = ?
-     AND adminId = ?
-     AND storeId = ?`,
+     WHERE id = ? AND adminId = ? AND storeId = ? AND deleted = 0`,
     [
-      req.body.quantity,
-      req.body.retailPrice,
-      req.body.costPrice,
-      req.params.id,
+      data.sku,
+      data.barcode,
+      data.name,
+      data.category,
+      data.quantity,
+      data.retailPrice,
+      data.wholesalePrice,
+      data.costPrice,
+      data.lowStockThreshold,
+      data.stockUnit,
+      data.sellingUnit,
+      data.unitsPerPackage,
+      data.packageUnit,
+      data.minSaleQty,
+      data.saleStep,
+      data.batchNumber,
+      data.expiryDate,
+      data.storageLocation,
+      data.supplier,
+      existing.id,
       adminId,
       storeId,
     ]
   );
 
-  res.json({ message: "Item updated" });
+  if (!result.changes) return res.status(404).json({ message: "Item not found" });
+  const item = await sqlite.get(
+    `SELECT * FROM local_items WHERE id = ? AND adminId = ? AND storeId = ?`,
+    [existing.id, adminId, storeId],
+  );
+  await sendLowStockAlert(item, adminId, storeId);
+  res.json(item);
 });
 
 /* =====================================================
@@ -313,18 +447,36 @@ const updateItem = asyncHandler(async (req, res) => {
 
 const deleteItem = asyncHandler(async (req, res) => {
   const { adminId, storeId } = getTenant(req);
+  const itemId = String(req.params.id);
+  const existing = await sqlite.get(
+    `SELECT id, postgres_id FROM local_items
+     WHERE (CAST(id AS TEXT) = ? OR postgres_id = ?)
+       AND adminId = ? AND storeId = ? AND deleted = 0
+     ORDER BY CASE WHEN CAST(id AS TEXT) = ? THEN 0 ELSE 1 END
+     LIMIT 1`,
+    [itemId, itemId, adminId, storeId, itemId],
+  );
+  if (!existing) return res.status(404).json({ message: "Item not found" });
 
-  await sqlite.run(
+  if (!existing.postgres_id) {
+    await sqlite.run(
+      `DELETE FROM local_items WHERE id = ? AND adminId = ? AND storeId = ?`,
+      [existing.id, adminId, storeId],
+    );
+    return res.json({ success: true, id: existing.id });
+  }
+
+  const result = await sqlite.run(
     `UPDATE local_items
      SET deleted = 1,
-     syncStatus = 'pending'
-     WHERE postgresId = ?
-     AND adminId = ?
-     AND storeId = ?`,
-    [req.params.id, adminId, storeId]
+         syncStatus = 'pending',
+         updatedAt = CURRENT_TIMESTAMP
+     WHERE id = ? AND adminId = ? AND storeId = ?`,
+    [existing.id, adminId, storeId],
   );
 
-  res.json({ message: "Item deleted" });
+  if (!result.changes) return res.status(404).json({ message: "Item not found" });
+  res.json({ success: true, id: existing.id });
 });
 
 /* =====================================================
@@ -362,7 +514,7 @@ const createStockMovement = asyncHandler(async (req, res) => {
   );
 
   if (!item && await isOnline()) {
-    const remote = await query(
+    const remote = await queryForStore(adminId, storeId,
       `SELECT id, sku, name, retail_price, wholesale_price, quantity, unit
        FROM items WHERE id::text = $1 AND admin_id::text = $2 AND store_id::text = $3
          AND COALESCE(deleted, false) = false LIMIT 1`,
@@ -521,16 +673,19 @@ const getWeeklyBestItems = asyncHandler(async (req, res) => {
 
   if (!(await isOnline())) return res.json([]);
 
-  const { rows } = await query(
+  const { rows } = await queryForStore(
+    adminId,
+    storeId,
     `
-    SELECT i.name, SUM(si.quantity) total
-    FROM sale_items si
-    JOIN sales s ON s.id = si.sale_id
-    JOIN items i ON i.id = si.item_id
-    WHERE s.created_at > now() - interval '7 days'
-    AND s.admin_id = $1
-    AND s.store_id = $2
-    GROUP BY i.name
+    SELECT product->>'name' AS name,
+           SUM(COALESCE(NULLIF(product->>'quantity', '')::numeric, 0)) AS total
+    FROM smartstock_sales s
+    CROSS JOIN LATERAL jsonb_array_elements(s.items) AS product
+    WHERE s.sale_date > now() - interval '7 days'
+      AND s.admin_id = $1
+      AND s.store_id = $2
+      AND s.voided = false
+    GROUP BY product->>'name'
     ORDER BY total DESC
     LIMIT 10
     `,
