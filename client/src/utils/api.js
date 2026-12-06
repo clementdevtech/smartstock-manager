@@ -6,6 +6,13 @@ export const API_BASE = window.electronAPI?.isDesktop
 export const apiUrl = (url) =>
   `${API_BASE}${String(url).startsWith("/") ? url : `/${url}`}`;
 
+function createApiError(message, { status, code, cause } = {}) {
+  const error = new Error(message, cause ? { cause } : undefined);
+  if (status !== undefined) error.status = status;
+  if (code) error.code = code;
+  return error;
+}
+
 export const api = async (url, method = "GET", body) => {
   const token =
     localStorage.getItem("token") || sessionStorage.getItem("token");
@@ -23,11 +30,10 @@ export const api = async (url, method = "GET", body) => {
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch (error) {
-    const apiAddress = API_BASE || "no API URL is configured";
-    throw new Error(
-      `Could not connect to ${apiAddress}. Check the device's internet connection, API availability, and server CORS configuration. Your data was not submitted.`,
-      { cause: error },
-    );
+    const message = window.electronAPI?.isDesktop
+      ? "SmartStock's local server could not be reached. Restart the app and try again."
+      : "Server not found. Check your internet connection and try again.";
+    throw createApiError(message, { code: "NETWORK_ERROR", cause: error });
   }
 
   const text = await res.text();
@@ -36,19 +42,19 @@ export const api = async (url, method = "GET", body) => {
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
-    throw new Error(
-      `Server returned invalid response (${res.status})`
-    );
+    const message = res.status >= 500
+      ? "A server error occurred. Please try again later."
+      : `Server returned an invalid response (${res.status}).`;
+    throw createApiError(message, { status: res.status, code: "INVALID_RESPONSE" });
   }
 
-  // 🟡 SERVICE DOWN (NOT OFFLINE)
-  if (res.status === 503) {
-    throw new Error(data.message || "Service temporarily unavailable");
-  }
-
-  // 🔴 REAL ERRORS
   if (!res.ok) {
-    throw new Error(data.message || "API error");
+    const message = res.status === 503
+      ? data.message || "Service temporarily unavailable. Please try again shortly."
+      : res.status >= 500
+        ? "A server error occurred. Please try again later."
+        : data.message || "The request could not be completed.";
+    throw createApiError(message, { status: res.status, code: "HTTP_ERROR" });
   }
 
   return data;

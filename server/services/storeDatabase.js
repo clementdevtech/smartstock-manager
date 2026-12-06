@@ -7,6 +7,7 @@ const { lookup } = require("node:dns/promises");
 const { Pool } = require("pg");
 const { query: controlQuery, getPool: getControlPool } = require("../config/db");
 const { decryptSecret } = require("../utils/secretVault");
+const { createPostgresTlsOptions } = require("../utils/postgresCa");
 
 const INVENTORY_SCHEMA_VERSION = "001_inventory";
 const SALES_SCHEMA_VERSION = "002_sales";
@@ -54,12 +55,19 @@ function createStoreDatabaseService({
   const pools = new Map();
   const pendingPools = new Map();
   let controlSchemaReady;
+  let adminConfigSchemaReady;
   let controlOperationsSchemaReady;
   let controlStorePreferencesSchemaReady;
   let controlInventoryOptionsSchemaReady;
+  const adminDatabaseChecks = new Map();
+  const adminsRequiringDatabase = new Set();
 
   function getPoolKey(adminId, storeId) {
-    return `${String(adminId)}:${String(storeId)}`;
+    return `store:${String(adminId)}:${String(storeId)}`;
+  }
+
+  function getAdminPoolKey(adminId) {
+    return `admin:${String(adminId)}`;
   }
 
   async function ensureControlConfigTable() {
@@ -87,6 +95,43 @@ function createStoreDatabaseService({
       });
     }
     await controlSchemaReady;
+  }
+
+  async function ensureAdminDatabaseConfigTable() {
+    if (!adminConfigSchemaReady) {
+      adminConfigSchemaReady = queryControl(`
+        CREATE TABLE IF NOT EXISTS smartstock_admin_database_configs (
+          admin_id TEXT PRIMARY KEY,
+          ciphertext TEXT NOT NULL,
+          iv TEXT NOT NULL,
+          auth_tag TEXT NOT NULL,
+          schema_version TEXT,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `).catch((error) => {
+        adminConfigSchemaReady = null;
+        throw error;
+      });
+    }
+    await adminConfigSchemaReady;
+  }
+
+  async function isStoreDatabaseConfigured(adminId, storeId) {
+    if (!adminId || !storeId) return false;
+    await ensureAdminDatabaseConfigTable();
+    const adminConfig = await queryControl(
+      `SELECT 1 FROM smartstock_admin_database_configs WHERE admin_id = $1`,
+      [String(adminId)],
+    );
+    if (adminConfig.rows.length) return true;
+
+    await ensureControlConfigTable();
+    const storeConfig = await queryControl(
+      `SELECT 1 FROM smartstock_tenant_database_configs
+       WHERE admin_id = $1 AND store_id = $2`,
+      [String(adminId), String(storeId)],
+    );
+    return storeConfig.rows.length > 0;
   }
 
   async function ensureControlOperationsSchema() {
@@ -140,7 +185,7 @@ function createStoreDatabaseService({
     await controlInventoryOptionsSchemaReady;
   }
 
-  async function createVerifiedPool(connectionString) {
+  async function createVerifiedPool(connectionString, caCertificate = null) {
     let parsed;
     try {
       parsed = new URL(connectionString);
@@ -192,8 +237,10 @@ function createStoreDatabaseService({
     }
 
     const address = addresses[0].address;
-    const ssl = { rejectUnauthorized: true };
-    if (!net.isIP(hostname)) ssl.servername = hostname;
+    const ssl = createPostgresTlsOptions(
+      caCertificate,
+      net.isIP(hostname) ? undefined : hostname,
+    );
     return new PoolClass({
       host: address,
       port: Number(parsed.port) || 5432,
@@ -304,13 +351,124 @@ function createStoreDatabaseService({
     }
   }
 
-  async function getStorePool(adminId, storeId) {
-    if (!adminId || !storeId) {
-      throw Object.assign(new Error("Store identity is required for database routing"), {
-        statusCode: 400,
+  async function createAndCachePool({
+    key,
+    adminId,
+    storeId,
+    connectionString,
+    caCertificate,
+    schemaVersion,
+    updateSchemaVersion,
+  }) {
+    const pool = await createVerifiedPool(connectionString, caCertificate);
+    try {
+      await initializeStoreSchema(pool);
+      if (schemaVersion !== CURRENT_STORE_SCHEMA_VERSION) {
+        await updateSchemaVersion();
+      }
+      pool.on("error", (error) => {
+        if (pools.get(key) === pool) {
+          pools.delete(key);
+          pool.end().catch((closeError) => {
+            console.warn(
+              `Store database pool cleanup failed for ${storeId || adminId}:`,
+              closeError.message,
+            );
+          });
+        }
+        console.warn(
+          `Store database connection failed for ${storeId || adminId}:`,
+          error.code || "connection error",
+        );
       });
+      pools.set(key, pool);
+      return pool;
+    } catch (error) {
+      await pool.end().catch(() => {});
+      throw error;
     }
+  }
 
+  async function loadAdminDatabasePool(adminId) {
+    const id = String(adminId);
+    const key = getAdminPoolKey(adminId);
+    if (pendingPools.has(key)) return pendingPools.get(key);
+    const checked = adminDatabaseChecks.get(id);
+
+    const pending = (async () => {
+      await ensureAdminDatabaseConfigTable();
+      const result = await queryControl(
+        `SELECT ciphertext, iv, auth_tag, schema_version
+         FROM smartstock_admin_database_configs
+         WHERE admin_id = $1`,
+        [id],
+      );
+      const config = result.rows[0];
+      if (!config) {
+        if (adminsRequiringDatabase.has(id)) {
+          throw new Error("Configured administrator database is unavailable; refusing to switch databases.");
+        }
+        adminDatabaseChecks.delete(id);
+        return null;
+      }
+
+      const updatedAt = String(config.updated_at || "");
+      const existingPool = pools.get(key);
+      if (existingPool && checked?.updatedAt === updatedAt) {
+        adminDatabaseChecks.set(id, { updatedAt });
+        return existingPool;
+      }
+      if (existingPool) {
+        pools.delete(key);
+        await existingPool.end();
+      }
+
+      let storedConfig;
+      try {
+        storedConfig = JSON.parse(decrypt({
+          ciphertext: config.ciphertext,
+          iv: config.iv,
+          authTag: config.auth_tag,
+        }));
+      } catch {
+        throw new Error("Stored administrator database configuration is invalid.");
+      }
+      if (
+        !storedConfig ||
+        typeof storedConfig.connectionString !== "string" ||
+        (storedConfig.caCertificate !== null &&
+          typeof storedConfig.caCertificate !== "string")
+      ) {
+        throw new Error("Stored administrator database configuration is invalid.");
+      }
+
+      const pool = await createAndCachePool({
+        key,
+        adminId,
+        connectionString: storedConfig.connectionString,
+        caCertificate: storedConfig.caCertificate,
+        schemaVersion: config.schema_version,
+        updateSchemaVersion: () => queryControl(
+          `UPDATE smartstock_admin_database_configs
+           SET schema_version = $1
+           WHERE admin_id = $2`,
+          [CURRENT_STORE_SCHEMA_VERSION, id],
+        ),
+      });
+      adminsRequiringDatabase.add(id);
+      adminDatabaseChecks.set(id, { updatedAt });
+      return pool;
+    })();
+
+    pendingPools.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      if (pendingPools.get(key) === pending) pendingPools.delete(key);
+    }
+  }
+
+  async function loadLegacyStorePool(adminId, storeId) {
     const key = getPoolKey(adminId, storeId);
     if (pools.has(key)) return pools.get(key);
     if (pendingPools.has(key)) return pendingPools.get(key);
@@ -331,32 +489,19 @@ function createStoreDatabaseService({
         iv: config.iv,
         authTag: config.auth_tag,
       });
-      const pool = await createVerifiedPool(connectionString);
-      try {
-        await initializeStoreSchema(pool);
-        if (config.schema_version !== CURRENT_STORE_SCHEMA_VERSION) {
-          await queryControl(
-            `UPDATE smartstock_tenant_database_configs
-             SET schema_version = $1, updated_at = NOW()
-             WHERE admin_id = $2 AND store_id = $3`,
-            [CURRENT_STORE_SCHEMA_VERSION, String(adminId), String(storeId)],
-          );
-        }
-        pool.on("error", (error) => {
-          if (pools.get(key) === pool) {
-            pools.delete(key);
-            pool.end().catch((closeError) => {
-              console.warn(`Store database pool cleanup failed for ${storeId}:`, closeError.message);
-            });
-          }
-          console.warn(`Store database connection failed for ${storeId}:`, error.message);
-        });
-        pools.set(key, pool);
-        return pool;
-      } catch (error) {
-        await pool.end().catch(() => {});
-        throw error;
-      }
+      return createAndCachePool({
+        key,
+        adminId,
+        storeId,
+        connectionString,
+        schemaVersion: config.schema_version,
+        updateSchemaVersion: () => queryControl(
+          `UPDATE smartstock_tenant_database_configs
+           SET schema_version = $1, updated_at = NOW()
+           WHERE admin_id = $2 AND store_id = $3`,
+          [CURRENT_STORE_SCHEMA_VERSION, String(adminId), String(storeId)],
+        ),
+      });
     })();
 
     pendingPools.set(key, pending);
@@ -365,6 +510,26 @@ function createStoreDatabaseService({
     } finally {
       if (pendingPools.get(key) === pending) pendingPools.delete(key);
     }
+  }
+
+  async function getStorePool(adminId, storeId) {
+    if (!adminId || !storeId) {
+      throw Object.assign(new Error("Store identity is required for database routing"), {
+        statusCode: 400,
+      });
+    }
+
+    const adminPool = await loadAdminDatabasePool(adminId);
+    if (adminPool) return adminPool;
+    const legacyPool = await loadLegacyStorePool(adminId, storeId);
+    if (legacyPool) return legacyPool;
+    if (process.env.NODE_ENV === "production" && process.env.ELECTRON_RUN !== "true") {
+      throw Object.assign(
+        new Error("Store setup is incomplete. The administrator must configure the store database first."),
+        { statusCode: 409, code: "STORE_DATABASE_NOT_CONFIGURED" },
+      );
+    }
+    return null;
   }
 
   async function queryForStore(adminId, storeId, sql, params = []) {
@@ -411,10 +576,35 @@ function createStoreDatabaseService({
     await pool.end();
   }
 
+  async function invalidateAdminPools(adminId) {
+    const id = String(adminId);
+    const keyPrefixes = [getAdminPoolKey(id), `store:${id}:`];
+    const pending = [...pendingPools.entries()]
+      .filter(([key]) => keyPrefixes.some((prefix) =>
+        prefix.endsWith(":") ? key.startsWith(prefix) : key === prefix
+      ))
+      .map(([, promise]) => promise.catch(() => null));
+    await Promise.all(pending);
+
+    const poolsToClose = [];
+    for (const [key, pool] of pools) {
+      if (keyPrefixes.some((prefix) =>
+        prefix.endsWith(":") ? key.startsWith(prefix) : key === prefix
+      )) {
+        pools.delete(key);
+        poolsToClose.push(pool);
+      }
+    }
+    adminDatabaseChecks.delete(id);
+    await Promise.all(poolsToClose.map((pool) => pool.end()));
+  }
+
   async function closeStorePools() {
     await Promise.allSettled([...pendingPools.values()]);
     const currentPools = [...pools.values()];
     pools.clear();
+    adminDatabaseChecks.clear();
+    adminsRequiringDatabase.clear();
     await Promise.all(currentPools.map((pool) => pool.end()));
   }
 
@@ -424,9 +614,11 @@ function createStoreDatabaseService({
     ensureControlStorePreferencesSchema,
     ensureControlInventoryOptionsSchema,
     getStorePool,
+    isStoreDatabaseConfigured,
     queryForStore,
     withStoreTransaction,
     invalidateStorePool,
+    invalidateAdminPools,
     closeStorePools,
   };
 }

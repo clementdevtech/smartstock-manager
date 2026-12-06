@@ -664,8 +664,8 @@ export default function SuperAdmin() {
                     store.employeeRoutingEnabled &&
                     store.supplierPaymentRoutingEnabled &&
                     store.targetRoutingEnabled
-                  ? "Inventory, sales, expenses, employees, supplier payments, and targets use this store database. Customer records and app settings remain in the control database; JSON backup/restore covers inventory and sales."
-                    : "Inventory and sales reporting, CSV export, and JSON backup/restore use this store database. Expenses, employees, supplier payments, and targets remain in the control database."
+                  ? "Inventory, sales, expenses, supplier payments, and targets use this store database. Employee data is stored in local SQLite and synchronized to this store when available. Customer records and app settings remain in the control database; JSON backup/restore covers inventory and sales."
+                    : "Inventory and sales reporting, CSV export, and JSON backup/restore use this store database. Employee data is stored in local SQLite and synchronized to PostgreSQL when available. Expenses, supplier payments, and targets remain in the control database."
                   : store.inventoryRoutingEnabled
                     ? "Inventory reads and offline item sync use this store database. Sales and other modules still use the existing database."
                   : store.configured

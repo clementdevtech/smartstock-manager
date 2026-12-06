@@ -60,8 +60,20 @@ test("offline login still rejects an incorrect password", async () => {
     res
   );
 
-  assert.equal(res.statusCode, 400);
-  assert.equal(res.body.message, "Invalid credentials");
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body.message, "Invalid email or password");
+});
+
+test("admin login is unavailable without PostgreSQL when no local employee exists", async () => {
+  const res = createResponse();
+
+  await loginUser(
+    { body: { email: "admin-only@example.com", password: "correct-password" } },
+    res
+  );
+
+  assert.equal(res.statusCode, 503);
+  assert.match(res.body.message, /PostgreSQL is not connected/i);
 });
 
 test.after(() => {

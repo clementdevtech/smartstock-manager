@@ -2,6 +2,7 @@ const express = require("express");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 
 const { CloudinaryStorage } = require("multer-storage-cloudinary");
 const cloudinary = require("../config/cloudinary");
@@ -32,7 +33,12 @@ const uploadOnline = multer({
 /* ================= OFFLINE STORAGE ================= */
 const diskStorage = multer.diskStorage({
   destination(req, file, cb) {
-    const dir = path.join(__dirname, "../uploads/logos");
+    const appDataDir = process.env.SMARTSTOCK_APP_DATA
+      || process.env.APP_DATA
+      || (process.platform === "win32"
+        ? path.join(process.env.APPDATA || os.homedir(), "SmartStockPOS")
+        : path.join(os.homedir(), ".smartstock"));
+    const dir = path.join(appDataDir, "uploads", "logos");
     fs.mkdirSync(dir, { recursive: true });
     cb(null, dir);
   },

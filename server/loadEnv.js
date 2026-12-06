@@ -56,17 +56,35 @@ module.exports = function loadEnv() {
 
   const isElectron = process.env.ELECTRON_RUN === "true";
   const jwtSecret = pickFirst("SMARTSTOCK_JWT_SECRET", "JWT_SECRET");
+  const databaseUrl = pickFirst("SMARTSTOCK_DATABASE_URL", "DATABASE_URL");
+
+  if (databaseUrl) {
+    let parsedDatabaseUrl;
+    try {
+      parsedDatabaseUrl = new URL(databaseUrl);
+    } catch {
+      throw new Error("Invalid DATABASE_URL. Provide a valid PostgreSQL connection URL.");
+    }
+
+    if (
+      !["postgres:", "postgresql:"].includes(parsedDatabaseUrl.protocol) ||
+      !parsedDatabaseUrl.hostname ||
+      parsedDatabaseUrl.pathname.replace(/^\/+/, "").length === 0
+    ) {
+      throw new Error("Invalid DATABASE_URL. Provide a valid PostgreSQL connection URL.");
+    }
+  }
 
   if (!jwtSecret) {
     if (process.env.NODE_ENV === "production") {
       throw new Error(
-        "Missing JWT_SECRET. Configure SMARTSTOCK_JWT_SECRET in the OS keychain or deployment secret manager before starting the app."
+        "Missing JWT_SECRET. Configure SMARTSTOCK_JWT_SECRET through the desktop secure setup or a deployment secret manager."
       );
     }
 
     if (isElectron) {
       throw new Error(
-        "Missing JWT_SECRET in Electron secure storage. Set SMARTSTOCK_JWT_SECRET in the OS keychain before launching the desktop app."
+        "Missing JWT_SECRET in the Electron backend environment. Complete desktop secure setup before starting the backend."
       );
     }
 

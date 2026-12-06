@@ -6,6 +6,10 @@ const {
   updateUserPermissions,
   resetPassword,
 } = require("../controllers/adminController");
+const {
+  getAdminDatabaseConfig,
+  saveAdminDatabaseConfig,
+} = require("../controllers/adminDatabaseController");
 const { protect } = require("../middleware/authMiddleware");
 const requireAdmin = require("../middleware/adminMiddleware");
 
@@ -23,5 +27,7 @@ router.post("/users", requireStoreAdmin, createUser);
 router.get("/users", requireStoreAdmin, getUsers);
 router.put("/users/:id/permissions", requireStoreAdmin, updateUserPermissions);
 router.post("/reset-password", requireStoreAdmin, resetPassword);
+router.get("/database", requireStoreAdmin, getAdminDatabaseConfig);
+router.put("/database", requireStoreAdmin, saveAdminDatabaseConfig);
 
 module.exports = router;

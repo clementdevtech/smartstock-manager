@@ -54,7 +54,7 @@ test("store database configuration is exposed only under the superadmin router",
     layer.route.methods[method]
   );
   const adminDatabaseRouteIndex = adminRoutes.stack.findIndex((layer) =>
-    layer.route && layer.route.path === "/database"
+    layer.route && layer.route.path === "/stores/:storeId/database"
   );
   const superAdminDatabaseRouteIndex = superAdminRoutes.stack.findIndex((layer) =>
     layer.route && layer.route.path === "/stores/:storeId/database"

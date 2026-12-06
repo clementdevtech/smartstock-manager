@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Sparkles } from "lucide-react";
 import BrandMark from "./BrandMark";
+import MobileAppDownloadCard from "./MobileAppDownloadCard";
 import { getPublicAuthExperience } from "../services/authExperience";
 import { API_BASE } from "../utils/api";
 
@@ -85,6 +86,9 @@ export default function AuthExperienceShell({ children }) {
             <p className="mt-3 max-w-lg text-xs leading-5 text-slate-200 sm:mt-4 sm:text-base sm:leading-6">
               {experience.description}
             </p>
+          </div>
+          <div className="hidden lg:block">
+            <MobileAppDownloadCard compact />
           </div>
           <p className="hidden text-xs text-slate-300/80 sm:block">
             Point of sale · Inventory · Customer relationships

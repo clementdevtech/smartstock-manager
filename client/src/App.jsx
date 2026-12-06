@@ -7,6 +7,8 @@ import AdminRoute from "./components/AdminRoute";
 import SuperAdminRoute from "./components/SuperAdminRoute";
 import OnboardingGuide from "./components/OnboardingGuide";
 import MobileAppPrompt from "./components/MobileAppPrompt";
+import AndroidAppUpdatePrompt from "./components/AndroidAppUpdatePrompt";
+import StoreDatabaseSetupGate from "./components/StoreDatabaseSetupGate";
 import { AuthProvider, AuthContext } from "./context/AuthContext";
 import { ToastProvider } from "@/components/ui/toast";
 import { Toaster } from "./components/ui/toaster";
@@ -126,7 +128,7 @@ function LoadingScreen({ authPage = false }) {
 }
 
 function AppContent() {
-  const { user, loading } = useContext(AuthContext);
+  const { user, loading, logoutUser } = useContext(AuthContext);
   const location = useLocation();
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(
     () => localStorage.getItem("sidebarCollapsed") === "true"
@@ -399,6 +401,18 @@ function AppContent() {
         {!hideLayout && <Footer />}
       </div>
       <MobileAppPrompt user={user} />
+      <AndroidAppUpdatePrompt />
+      <StoreDatabaseSetupGate
+        enabled={
+          !loading &&
+          Boolean(user) &&
+          !isSuperAdmin &&
+          !hideLayout &&
+          !window.electronAPI?.isDesktop
+        }
+        onSignOut={logoutUser}
+        user={user}
+      />
     </div>
   );
 }

@@ -2,8 +2,14 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const database = require("../config/db");
 const storeDatabase = require("../services/storeDatabase");
+const appData = fs.mkdtempSync(path.join(os.tmpdir(), "smartstock-report-routing-"));
+process.env.SMARTSTOCK_APP_DATA = appData;
+const sqlite = require("../sqlite");
 
 const controllerPath = require.resolve("../controllers/reportController");
 
@@ -35,7 +41,7 @@ function createResponse() {
   };
 }
 
-test("sales reports and CSV exports query the authenticated tenant database", async () => {
+test("sales reports use tenant PostgreSQL and employee CSV uses scoped SQLite", async () => {
   const originalQuery = database.query;
   const originalTenantQuery = storeDatabase.queryForStore;
   const calls = [];
@@ -44,6 +50,17 @@ test("sales reports and CSV exports query the authenticated tenant database", as
   };
   storeDatabase.queryForStore = async (adminId, storeId, sql, params) => {
     calls.push({ adminId, storeId, sql, params });
+    if (sql.includes("smartstock_employees")) {
+      return {
+        rows: [{
+          id: "employee-1",
+          full_name: "Store employee",
+          admin_id: adminId,
+          store_id: storeId,
+          created_at: new Date().toISOString(),
+        }],
+      };
+    }
     if (sql.includes("payment_status")) {
       return { rows: [{ payment_status: "paid", total: "25" }] };
     }
@@ -73,11 +90,19 @@ test("sales reports and CSV exports query the authenticated tenant database", as
       ...req,
       params: { table: "expenses" },
     }, createResponse(), assert.fail);
+    sqlite.run(
+      `INSERT INTO local_employees (id, full_name, adminId, storeId)
+       VALUES (?, ?, ?, ?)`,
+      ["employee-1", "Store employee", "admin-1", "store-1"]
+    );
+    const employeeCsv = createResponse();
     await controller.exportCSV({
       ...req,
       params: { table: "employees" },
-    }, createResponse(), assert.fail);
-    assert.equal(calls.length, 4);
+    }, employeeCsv, assert.fail);
+    assert.equal(employeeCsv.attachmentName, "employees.csv");
+    assert.match(employeeCsv.body, /Store employee/);
+    assert.equal(calls.length, 5);
     assert.ok(calls.every(({ adminId, storeId }) =>
       adminId === "admin-1" && storeId === "store-1"
     ));
@@ -88,5 +113,7 @@ test("sales reports and CSV exports query the authenticated tenant database", as
     database.query = originalQuery;
     storeDatabase.queryForStore = originalTenantQuery;
     delete require.cache[controllerPath];
+    sqlite.raw.close();
+    fs.rmSync(appData, { recursive: true, force: true });
   }
 });

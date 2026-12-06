@@ -1,19 +1,12 @@
 import { useEffect, useState } from "react";
 import { Smartphone, X } from "lucide-react";
-
-const DOWNLOAD_URL = String(import.meta.env.VITE_ANDROID_APP_URL || "").trim();
+import MobileAppDownloadCard from "./MobileAppDownloadCard";
+import {
+  MOBILE_APP_DOWNLOAD_URL,
+  MOBILE_DOWNLOAD_PAGE_URL,
+} from "../utils/mobileAppDownload";
 const REMINDER_DELAY_MS = 1400;
 const REMIND_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
-
-function isTrustedDownloadUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" &&
-      ["github.com", "objects.githubusercontent.com", "play.google.com"].includes(url.hostname);
-  } catch {
-    return false;
-  }
-}
 
 export default function MobileAppPrompt({ user }) {
   const [visible, setVisible] = useState(false);
@@ -23,10 +16,10 @@ export default function MobileAppPrompt({ user }) {
   const promptKey = user?.id && user?.storeId
     ? `smartstock-mobile-prompt:${user.storeId}:${user.id}`
     : null;
-  const downloadAvailable = isTrustedDownloadUrl(DOWNLOAD_URL);
+  const downloadAvailable = Boolean(MOBILE_APP_DOWNLOAD_URL && MOBILE_DOWNLOAD_PAGE_URL);
 
   useEffect(() => {
-    if (!window.electronAPI?.isDesktop || !eligible || !promptKey) {
+    if (!window.electronAPI?.isDesktop || !eligible || !promptKey || !downloadAvailable) {
       setVisible(false);
       return undefined;
     }
@@ -44,7 +37,7 @@ export default function MobileAppPrompt({ user }) {
 
     const timer = window.setTimeout(() => setVisible(true), REMINDER_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [eligible, promptKey]);
+  }, [downloadAvailable, eligible, promptKey]);
 
   const dismiss = (installed = false) => {
     localStorage.setItem(promptKey, JSON.stringify({
@@ -59,12 +52,12 @@ export default function MobileAppPrompt({ user }) {
     setDownloadError("");
     try {
       if (window.electronAPI?.openMobileDownloadUrl) {
-        await window.electronAPI.openMobileDownloadUrl(DOWNLOAD_URL);
+        await window.electronAPI.openMobileDownloadUrl(MOBILE_DOWNLOAD_PAGE_URL);
         return;
       }
-      window.open(DOWNLOAD_URL, "_blank", "noopener,noreferrer");
+      window.open(MOBILE_DOWNLOAD_PAGE_URL, "_blank", "noopener,noreferrer");
     } catch (error) {
-      setDownloadError(error.message || "Could not open the Android app download.");
+      setDownloadError(error.message || "Could not open the Android download page.");
     }
   };
 
@@ -93,11 +86,11 @@ export default function MobileAppPrompt({ user }) {
           SmartStock on Android
         </h2>
         <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">
-          Keep store operations close at hand with the SmartStock mobile app.
-          {downloadAvailable
-            ? " Download it for your Android device."
-            : " The Android app is being prepared; its download link will appear here when it is published."}
+          Scan the QR code or open the website download page to get SmartStock for your phone.
         </p>
+        <div className="mt-4">
+          <MobileAppDownloadCard compact light />
+        </div>
         {downloadError && (
           <p className="mt-3 text-sm text-red-600" role="alert">{downloadError}</p>
         )}
@@ -109,15 +102,13 @@ export default function MobileAppPrompt({ user }) {
           >
             I already have it
           </button>
-          {downloadAvailable && (
-            <button
-              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
-              onClick={openDownload}
-              type="button"
-            >
-              Download Android app
-            </button>
-          )}
+          <button
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+            onClick={openDownload}
+            type="button"
+          >
+            Open download page
+          </button>
           <button
             className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             onClick={() => dismiss()}

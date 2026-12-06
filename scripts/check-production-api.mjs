@@ -7,6 +7,11 @@ const productionConfig = existsSync(productionConfigPath)
   ? parse(readFileSync(productionConfigPath))
   : {};
 
+const publicSiteUrl = (
+  process.env.VITE_PUBLIC_SITE_URL ||
+  productionConfig.VITE_PUBLIC_SITE_URL ||
+  "https://smartstock-manager.pages.dev"
+).trim();
 const apiBase = (process.env.VITE_API_URL || productionConfig.VITE_API_URL || "").trim();
 if (!apiBase) {
   throw new Error("VITE_API_URL must be configured for a production release.");
@@ -17,22 +22,30 @@ const androidAppUrl = (
   ""
 ).trim();
 if (!androidAppUrl) {
-  throw new Error("VITE_ANDROID_APP_URL must point to the published Play Store listing.");
+  throw new Error("VITE_ANDROID_APP_URL must point to the signed APK on the public website.");
 }
 
 const baseUrl = new URL(apiBase);
 if (baseUrl.protocol !== "https:") {
   throw new Error("The production API must use HTTPS.");
 }
+const siteUrl = new URL(publicSiteUrl);
+if (siteUrl.protocol !== "https:" || siteUrl.username || siteUrl.password ||
+    siteUrl.origin !== "https://smartstock-manager.pages.dev" ||
+    siteUrl.pathname !== "/" || siteUrl.search || siteUrl.hash) {
+  throw new Error("VITE_PUBLIC_SITE_URL must be the approved HTTPS origin https://smartstock-manager.pages.dev.");
+}
 const appUrl = new URL(androidAppUrl);
 if (
   appUrl.protocol !== "https:" ||
-  appUrl.hostname !== "play.google.com" ||
-  appUrl.searchParams.get("id") !== "com.smartstock.manager"
+  appUrl.origin !== siteUrl.origin ||
+  appUrl.pathname !== "/downloads/smartstock.apk" ||
+  appUrl.search ||
+  appUrl.hash ||
+  appUrl.username ||
+  appUrl.password
 ) {
-  throw new Error(
-    "VITE_ANDROID_APP_URL must be the HTTPS Google Play listing for com.smartstock.manager."
-  );
+  throw new Error("VITE_ANDROID_APP_URL must use the configured website's exact /downloads/smartstock.apk path.");
 }
 
 const healthResponse = await fetch(new URL("/api/health", baseUrl), {

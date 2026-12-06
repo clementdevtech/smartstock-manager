@@ -1,6 +1,6 @@
 {
   "name": "smartstock-desktop",
-  "version": "1.2.6",
+  "version": "1.2.8",
   "private": true,
   "main": "electron/main.js",
   "author": "Clement DevTech",
@@ -27,6 +27,7 @@
     "bindings": "^1.5.0",
     "cloudinary": "^1.41.3",
     "cors": "^2.8.5",
+    "csv-parser": "^3.2.0",
     "dotenv": "^17.2.3",
     "electron-log": "^5.4.3",
     "electron-store": "^11.0.2",
@@ -70,7 +71,6 @@
     "asar": true,
     "asarUnpack": [
       "**/*.node",
-      "server/**/*",
       "client/dist/**/*"
     ],
     "directories": {
@@ -81,6 +81,7 @@
       "electron/**/*",
       "client/dist/**/*",
       "server/**/*",
+      "!server/node_modules/**/*",
       "package.json",
       "!server/.env",
       "!server/.env.*",
@@ -92,6 +93,9 @@
       "!server/**/*.key",
       "!server/**/*.p12",
       "!server/**/*.pfx",
+      "!server/**/*.crt",
+      "!server/**/*.cer",
+      "!server/**/*.der",
       "!server/**/*.db",
       "!server/**/*.db-*",
       "!server/**/*.sqlite",

@@ -11,11 +11,14 @@ process.env.JWT_SECRET = "cloud-staff-accounts-test-secret";
 delete process.env.DATABASE_URL;
 delete process.env.SMARTSTOCK_DATABASE_URL;
 
-const state = { user: null, access: null, statements: [] };
+const state = { user: null, access: null, statements: [], postgresAvailable: true };
 const dbConfig = require("../config/db");
 
-dbConfig.dbStatus = () => ({ connected: true });
+dbConfig.dbStatus = () => ({ connected: state.postgresAvailable });
 dbConfig.query = async (text, params = []) => {
+  if (!state.postgresAvailable) {
+    throw Object.assign(new Error("database unavailable"), { code: "ECONNREFUSED" });
+  }
   const sql = text.replace(/\s+/g, " ").trim();
   state.statements.push(sql);
 
@@ -27,6 +30,10 @@ dbConfig.query = async (text, params = []) => {
         id: state.user.id,
         name: state.user.name,
         email: state.user.email,
+        password: state.user.password,
+        storeName: "Example Store",
+        adminId: state.access.adminId,
+        storeId: state.access.storeId,
         role: state.access.role,
         permissions: state.access.permissions,
         createdAt: new Date().toISOString(),
@@ -83,6 +90,20 @@ dbConfig.getPool = () => ({
       const sql = text.replace(/\s+/g, " ").trim();
       state.statements.push(sql);
 
+      if (sql.startsWith("SELECT u.id::text AS id, sa.admin_id")) {
+        if (!state.user || state.user.email !== params[0]) {
+          return { rowCount: 0, rows: [] };
+        }
+        return {
+          rowCount: 1,
+          rows: [{
+            id: state.user.id,
+            admin_id: state.access.adminId,
+            store_id: state.access.storeId,
+          }],
+        };
+      }
+
       if (sql === "SELECT 1 FROM users WHERE LOWER(email) = $1 LIMIT 1") {
         return {
           rowCount: state.user?.email === params[0] ? 1 : 0,
@@ -111,6 +132,18 @@ dbConfig.getPool = () => ({
         return { rowCount: 1, rows: [] };
       }
 
+      if (sql.startsWith("UPDATE users SET name = $1")) {
+        state.user.name = params[0];
+        state.user.password = params[1];
+        return { rowCount: 1, rows: [] };
+      }
+
+      if (sql.startsWith("UPDATE smartstock_staff_access")) {
+        state.access.role = params[0];
+        state.access.permissions = JSON.parse(params[1]);
+        return { rowCount: 1, rows: [] };
+      }
+
       return { rowCount: 0, rows: [] };
     },
     release() {},
@@ -118,6 +151,7 @@ dbConfig.getPool = () => ({
 });
 
 const sqlite = require("../sqlite");
+const storeDatabase = require("../services/storeDatabase");
 const {
   createUser,
   getUsers,
@@ -149,7 +183,30 @@ const adminRequest = (body = {}) => ({
   body,
 });
 
-test("online staff accounts persist in PostgreSQL and authenticate with scoped access", async () => {
+test("online staff accounts persist in SQLite, sync to PostgreSQL, and authenticate offline", async () => {
+  const originalNodeEnvForCreation = process.env.NODE_ENV;
+  const originalConfiguredStatus = storeDatabase.isStoreDatabaseConfigured;
+  process.env.NODE_ENV = "production";
+  storeDatabase.isStoreDatabaseConfigured = async () => false;
+  try {
+    const unconfigured = await invoke(createUser, adminRequest({
+      name: "Blocked Staff",
+      email: "blocked@example.com",
+      password: "a-strong-initial-password",
+      role: "employee",
+    }));
+    assert.equal(unconfigured.statusCode, 409);
+    assert.match(unconfigured.body.message, /configure and verify the store database/i);
+    assert.equal(
+      sqlite.get("SELECT id FROM local_users WHERE email = ?", ["blocked@example.com"]),
+      undefined,
+    );
+  } finally {
+    storeDatabase.isStoreDatabaseConfigured = originalConfiguredStatus;
+    if (originalNodeEnvForCreation === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnvForCreation;
+  }
+
   const created = await invoke(createUser, adminRequest({
     name: "Morgan Staff",
     email: "morgan@example.com",
@@ -159,6 +216,12 @@ test("online staff accounts persist in PostgreSQL and authenticate with scoped a
   }));
   assert.equal(created.statusCode, 201);
   assert.equal(state.user.email, "morgan@example.com");
+  const localStaff = sqlite.get(
+    `SELECT postgresId, syncStatus FROM local_users WHERE email = ?`,
+    ["morgan@example.com"]
+  );
+  assert.equal(localStaff.postgresId, state.user.id);
+  assert.equal(localStaff.syncStatus, "synced");
   assert.deepEqual(state.access, {
     adminId: "admin-a",
     storeId: "store-a",
@@ -166,6 +229,27 @@ test("online staff accounts persist in PostgreSQL and authenticate with scoped a
     permissions: ["sales", "customers"],
   });
   assert.ok(state.statements.includes("COMMIT"));
+
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalGetStorePool = storeDatabase.getStorePool;
+  process.env.NODE_ENV = "production";
+  storeDatabase.getStorePool = async () => {
+    throw Object.assign(new Error("not configured"), {
+      code: "STORE_DATABASE_NOT_CONFIGURED",
+      statusCode: 409,
+    });
+  };
+  try {
+    const blockedLogin = await invoke(loginUser, {
+      body: { email: "morgan@example.com", password: "a-strong-initial-password" },
+    });
+    assert.equal(blockedLogin.statusCode, 409);
+    assert.match(blockedLogin.body.message, /administrator must finish store database setup/i);
+  } finally {
+    storeDatabase.getStorePool = originalGetStorePool;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+  }
 
   const login = await invoke(loginUser, {
     body: { email: "morgan@example.com", password: "a-strong-initial-password" },
@@ -177,6 +261,14 @@ test("online staff accounts persist in PostgreSQL and authenticate with scoped a
   assert.equal(login.body.user.storeName, "Example Store");
   assert.deepEqual(login.body.user.permissions, ["sales", "customers"]);
 
+  state.postgresAvailable = false;
+  const offlineLogin = await invoke(loginUser, {
+    body: { email: "morgan@example.com", password: "a-strong-initial-password" },
+  });
+  assert.equal(offlineLogin.statusCode, 200);
+  assert.equal(offlineLogin.body.user.role, "store_manager");
+  state.postgresAvailable = true;
+
   const listed = await invoke(getUsers, adminRequest());
   assert.equal(listed.body.length, 1);
   assert.equal(listed.body[0].email, "morgan@example.com");
@@ -184,7 +276,7 @@ test("online staff accounts persist in PostgreSQL and authenticate with scoped a
 
   const updated = await invoke(updateUserPermissions, {
     ...adminRequest({ permissions: ["pos", "inventory"] }),
-    params: { id: "staff-user-1" },
+    params: { id: String(created.body.user.id) },
   });
   assert.equal(updated.statusCode, 200);
   assert.deepEqual(updated.body.user.permissions, ["pos", "inventory"]);

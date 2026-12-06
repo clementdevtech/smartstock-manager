@@ -19,13 +19,21 @@ function createResponse() {
   };
 }
 
-test("employee directory and sales targets use the authenticated store database", async () => {
+test("employee directory sync and sales targets use the authenticated store database", async () => {
   const originalTenantQuery = storeDatabase.queryForStore;
   const calls = [];
   storeDatabase.queryForStore = async (adminId, storeId, sql, params) => {
     calls.push({ adminId, storeId, sql, params });
     if (sql.includes("smartstock_employees")) {
-      return { rows: [{ id: "employee-1", full_name: "Store employee" }] };
+      return {
+        rows: [{
+          id: "employee-1",
+          full_name: "Store employee",
+          admin_id: adminId,
+          store_id: storeId,
+          created_at: new Date().toISOString(),
+        }],
+      };
     }
     return { rows: [{ id: "target-1", target_amount: "100" }] };
   };

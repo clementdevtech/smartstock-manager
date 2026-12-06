@@ -23,7 +23,7 @@ async function startCorsServer(options) {
 
 test("CORS preflight supports Android and production frontend auth requests", async (t) => {
   const service = await startCorsServer(createCorsOptions({
-    clientOrigin: "https://smartstock-manager.pages.dev,https://app.smartstock.example",
+    clientOrigin: "https://app.smartstock.example",
   }));
   t.after(() => service.close());
 

@@ -44,6 +44,8 @@ router.post("/register", auth.register);
 // LOGIN
 router.post("/login", loginLimiter, auth.loginUser);
 
+router.get("/store-setup", protect, auth.getStoreSetupStatus);
+
 //me 
 router.get("/me", protect, auth.getMe);
 

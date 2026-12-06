@@ -1,9 +1,11 @@
 const bcrypt = require("bcryptjs");
 const asyncHandler = require("express-async-handler");
 const db = require("../sqlite");
-const { dbStatus, getPool, query } = require("../config/db");
+const { dbStatus, query } = require("../config/db");
 const { STAFF_ROLES, STAFF_PAGE_IDS, parsePermissions } = require("../utils/staffAccess");
 const { ensureStaffAccessTable } = require("../services/staffAccessService");
+const syncStaffAccounts = require("../sync/syncStaffAccounts");
+const storeDatabase = require("../services/storeDatabase");
 
 /* =====================================================
    CREATE A STORE STAFF ACCOUNT
@@ -18,6 +20,15 @@ const createUser = asyncHandler(async (req, res) => {
   const storeId = req.user.storeId;
   if (!adminId || !storeId) {
     return res.status(400).json({ message: "A store is required to manage staff accounts" });
+  }
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.ELECTRON_RUN !== "true" &&
+    !(await storeDatabase.isStoreDatabaseConfigured(adminId, storeId))
+  ) {
+    return res.status(409).json({
+      message: "Configure and verify the store database before creating manager or employee accounts.",
+    });
   }
 
   if (
@@ -50,55 +61,27 @@ const createUser = asyncHandler(async (req, res) => {
     return res.status(409).json({ message: "An account already uses that email" });
   }
 
-  const hashedPassword = await bcrypt.hash(password, 12);
   if (dbStatus().connected) {
-    await ensureStaffAccessTable(query);
-    const client = await getPool().connect();
     try {
-      await client.query("BEGIN");
-      const cloudUser = await client.query(
+      const cloudUser = await query(
         `SELECT 1 FROM users WHERE LOWER(email) = $1 LIMIT 1`,
         [normalizedEmail]
       );
       if (cloudUser.rowCount) {
-        await client.query("ROLLBACK");
         return res.status(409).json({ message: "An account already uses that email" });
       }
-
-      const created = await client.query(
-        `INSERT INTO users (name, email, password, role)
-         VALUES ($1, $2, $3, 'user')
-         RETURNING id::text AS id, name, email`,
-        [displayName, normalizedEmail, hashedPassword]
-      );
-      const user = created.rows[0];
-      await client.query(
-        `INSERT INTO smartstock_staff_access (user_id, admin_id, store_id, role, permissions)
-         VALUES ($1, $2, $3, $4, $5::jsonb)`,
-        [user.id, String(adminId), String(storeId), role, JSON.stringify(pagePermissions)]
-      );
-      await client.query("COMMIT");
-
-      return res.status(201).json({
-        user: { ...user, role, permissions: pagePermissions },
-      });
-    } catch (err) {
-      await client.query("ROLLBACK").catch(() => {});
-      if (err.code === "23505") {
-        return res.status(409).json({ message: "An account already uses that email" });
-      }
-      throw err;
-    } finally {
-      client.release();
+    } catch (error) {
+      console.warn("Employee account duplicate check deferred:", error.code || "database error");
     }
   }
 
+  const hashedPassword = await bcrypt.hash(password, 12);
   const created = db.run(
     `INSERT INTO local_users (
        email, password, name, staffRole, permissions, storeId, adminId, storeName,
-       syncStatus, createdAt
+       syncStatus, createdAt, updatedAt
      )
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'local', CURRENT_TIMESTAMP)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
     [
       normalizedEmail,
       hashedPassword,
@@ -111,6 +94,12 @@ const createUser = asyncHandler(async (req, res) => {
     ]
   );
 
+  try {
+    await syncStaffAccounts({ tenant: { adminId: String(adminId), storeId: String(storeId) } });
+  } catch (error) {
+    console.warn("Employee account sync deferred:", error.code || "database error");
+  }
+
   res.status(201).json({
     user: {
       id: created.lastInsertRowid,
@@ -118,6 +107,10 @@ const createUser = asyncHandler(async (req, res) => {
       email: normalizedEmail,
       role,
       permissions: pagePermissions,
+      syncStatus: db.get(
+        `SELECT syncStatus FROM local_users WHERE id = ?`,
+        [created.lastInsertRowid]
+      ).syncStatus,
     },
   });
 });
@@ -132,6 +125,65 @@ const getUsers = asyncHandler(async (req, res) => {
     return res.status(400).json({ message: "A store is required to manage staff accounts" });
   }
 
+  try {
+    await syncStaffAccounts({ tenant: { adminId: String(adminId), storeId: String(storeId) } });
+  } catch (error) {
+    console.warn("Employee account sync deferred:", error.code || "database error");
+  }
+
+  if (dbStatus().connected) {
+    try {
+      await ensureStaffAccessTable(query);
+      const cloudUsers = await query(
+        `SELECT u.id::text AS id, u.name, u.email, u.password,
+                u.created_at AS "createdAt", s.name AS "storeName",
+                sa.admin_id AS "adminId", sa.store_id AS "storeId",
+                sa.role, sa.permissions
+         FROM users u
+         JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
+         LEFT JOIN stores s ON s.id::text = sa.store_id
+         WHERE sa.admin_id = $1 AND sa.store_id = $2
+         ORDER BY u.created_at DESC`,
+        [String(adminId), String(storeId)]
+      );
+      for (const user of cloudUsers.rows) {
+        db.run(
+          `INSERT INTO local_users (
+             postgresId, email, password, role, name, staffRole, permissions,
+             storeId, adminId, storeName, syncStatus, createdAt, updatedAt
+           ) VALUES (?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, 'synced', ?, ?)
+           ON CONFLICT(email) DO UPDATE SET
+             postgresId = excluded.postgresId,
+             password = excluded.password,
+             name = excluded.name,
+             staffRole = excluded.staffRole,
+             permissions = excluded.permissions,
+             storeId = excluded.storeId,
+             adminId = excluded.adminId,
+             storeName = excluded.storeName,
+             syncStatus = 'synced',
+             updatedAt = excluded.updatedAt
+           WHERE local_users.postgresId = excluded.postgresId`,
+          [
+            String(user.id),
+            user.email.toLowerCase(),
+            user.password,
+            user.name,
+            user.role,
+            JSON.stringify(user.permissions || []),
+            String(user.storeId),
+            String(user.adminId),
+            user.storeName,
+            user.createdAt || new Date().toISOString(),
+            user.createdAt || new Date().toISOString(),
+          ]
+        );
+      }
+    } catch (error) {
+      console.warn("Employee account download deferred:", error.code || "database error");
+    }
+  }
+
   const localUsers = db.all(
     `SELECT id, name, email, staffRole AS role, permissions, phone, createdAt
      FROM local_users
@@ -139,33 +191,10 @@ const getUsers = asyncHandler(async (req, res) => {
      ORDER BY createdAt DESC`,
     [String(adminId), String(storeId)]
   );
-
   const users = localUsers.map((user) => ({
     ...user,
     permissions: parsePermissions(user.permissions),
   }));
-  if (dbStatus().connected) {
-    await ensureStaffAccessTable(query);
-    const cloudUsers = await query(
-      `SELECT u.id::text AS id, u.name, u.email, sa.role, sa.permissions,
-              u.created_at AS "createdAt"
-       FROM users u
-       JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
-       WHERE sa.admin_id = $1 AND sa.store_id = $2
-       ORDER BY u.created_at DESC`,
-      [String(adminId), String(storeId)]
-    );
-    const cloudEmails = new Set(cloudUsers.rows.map((user) => user.email.toLowerCase()));
-    res.json([
-      ...cloudUsers.rows.map((user) => ({
-        ...user,
-        permissions: parsePermissions(user.permissions),
-      })),
-      ...users.filter((user) => !cloudEmails.has(user.email.toLowerCase())),
-    ]);
-    return;
-  }
-
   res.json(users);
 });
 
@@ -191,23 +220,6 @@ const updateUserPermissions = asyncHandler(async (req, res) => {
     return res.status(400).json({ message: "A valid staff account is required" });
   }
 
-  if (dbStatus().connected) {
-    await ensureStaffAccessTable(query);
-    const updated = await query(
-      `UPDATE smartstock_staff_access
-       SET permissions = $1::jsonb
-       WHERE user_id = $2 AND admin_id = $3 AND store_id = $4
-       RETURNING user_id AS id`,
-      [JSON.stringify(pagePermissions), userId, String(adminId), String(storeId)]
-    );
-    if (updated.rowCount) {
-      return res.json({
-        success: true,
-        user: { id: updated.rows[0].id, permissions: pagePermissions },
-      });
-    }
-  }
-
   const localUser = db.get(
     `SELECT id FROM local_users
      WHERE CAST(id AS TEXT) = ? AND adminId = ? AND storeId = ?`,
@@ -217,10 +229,15 @@ const updateUserPermissions = asyncHandler(async (req, res) => {
 
   db.run(
     `UPDATE local_users
-     SET permissions = ?, syncStatus = 'local', updatedAt = CURRENT_TIMESTAMP
+     SET permissions = ?, syncStatus = 'pending', updatedAt = CURRENT_TIMESTAMP
      WHERE id = ? AND adminId = ? AND storeId = ?`,
     [JSON.stringify(pagePermissions), localUser.id, String(adminId), String(storeId)]
   );
+  try {
+    await syncStaffAccounts({ tenant: { adminId: String(adminId), storeId: String(storeId) } });
+  } catch (error) {
+    console.warn("Employee permission sync deferred:", error.code || "database error");
+  }
 
   res.json({
     success: true,
@@ -250,21 +267,6 @@ const resetPassword = asyncHandler(async (req, res) => {
   }
 
   const hashedPassword = await bcrypt.hash(password, 12);
-  if (dbStatus().connected) {
-    await ensureStaffAccessTable(query);
-    const cloudUpdate = await query(
-      `UPDATE users u
-       SET password = $1
-       FROM smartstock_staff_access sa
-       WHERE sa.user_id = u.id::text
-         AND LOWER(u.email) = $2
-         AND sa.admin_id = $3
-         AND sa.store_id = $4`,
-      [hashedPassword, normalizedEmail, String(adminId), String(storeId)]
-    );
-    if (cloudUpdate.rowCount) return res.json({ success: true });
-  }
-
   const user = db.get(
     `SELECT id FROM local_users
      WHERE email = ? AND adminId = ? AND storeId = ?`,
@@ -274,10 +276,15 @@ const resetPassword = asyncHandler(async (req, res) => {
 
   db.run(
     `UPDATE local_users
-     SET password = ?, syncStatus = 'local', updatedAt = CURRENT_TIMESTAMP
+     SET password = ?, syncStatus = 'pending', updatedAt = CURRENT_TIMESTAMP
      WHERE id = ? AND adminId = ? AND storeId = ?`,
     [hashedPassword, user.id, String(adminId), String(storeId)]
   );
+  try {
+    await syncStaffAccounts({ tenant: { adminId: String(adminId), storeId: String(storeId) } });
+  } catch (error) {
+    console.warn("Employee password sync deferred:", error.code || "database error");
+  }
 
   res.json({ success: true });
 });

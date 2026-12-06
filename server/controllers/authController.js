@@ -2,11 +2,12 @@ const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 
-const { query, getPool } = require("../config/db"); // PostgreSQL (Supabase)
+const { query, getPool, dbStatus } = require("../config/db"); // PostgreSQL (Supabase)
 const db = require("../sqlite");            // SQLite (offline)
 const sendEmail = require("../utils/email");
 const { parsePermissions } = require("../utils/staffAccess");
 const { ensureStaffAccessTable } = require("../services/staffAccessService");
+const storeDatabase = require("../services/storeDatabase");
 
 /* =====================================================
    🔐 HELPERS
@@ -406,6 +407,11 @@ exports.register = async (req, res) => {
 
   } catch (err) {
     console.error("❌ Registration failed:", err);
+    if (err.code === "23505" || err.code === "SQLITE_CONSTRAINT_UNIQUE") {
+      return res.status(409).json({
+        message: "An account with this email already exists. Sign in or use another email.",
+      });
+    }
     res.status(500).json({ message: "Registration failed" });
   }
 };
@@ -433,6 +439,7 @@ exports.loginUser = async (req, res) => {
        1️⃣ POSTGRES FIRST (ADMINS ONLY)
     ===================================================== */
     let pg = { rowCount: 0, rows: [] };
+    let postgresLookupFailed = false;
     try {
       await ensureStaffAccessTable(query);
       pg = await query(
@@ -453,7 +460,8 @@ exports.loginUser = async (req, res) => {
         [normalizedEmail]
       );
     } catch (err) {
-      console.warn("⚠️ PostgreSQL login lookup failed, falling back to SQLite:", err.message);
+      postgresLookupFailed = true;
+      console.warn("⚠️ PostgreSQL login lookup failed; checking local employee accounts:", err.code || "database error");
     }
 
     if (pg.rowCount) {
@@ -461,7 +469,7 @@ exports.loginUser = async (req, res) => {
 
       const match = await bcrypt.compare(password, user.password);
       if (!match) {
-        return res.status(400).json({ message: "Invalid credentials" });
+        return res.status(401).json({ message: "Invalid email or password" });
       }
 
       // 🔥 SELF-HEAL: Auto-create store if missing
@@ -490,6 +498,70 @@ exports.loginUser = async (req, res) => {
         isSuperAdmin: user.role === "superadmin",
       };
 
+      if (
+        process.env.NODE_ENV === "production" &&
+        process.env.ELECTRON_RUN !== "true" &&
+        userWithStore.adminId &&
+        userWithStore.storeId &&
+        ["employee", "store_manager"].includes(userWithStore.role?.toLowerCase())
+      ) {
+        try {
+          await storeDatabase.getStorePool(
+            userWithStore.adminId,
+            userWithStore.storeId,
+          );
+        } catch (error) {
+          return res.status(error.statusCode || 503).json({
+            message: error.code === "STORE_DATABASE_NOT_CONFIGURED"
+              ? "Your administrator must finish store database setup before staff can sign in."
+              : "The configured store database is unavailable. Contact your administrator.",
+          });
+        }
+      }
+
+      if (user.staff_role && user.role === "user") {
+        try {
+          db.run(
+            `INSERT INTO local_users (
+               postgresId, email, password, role, name, staffRole, permissions,
+               storeId, adminId, storeName, syncStatus, createdAt, updatedAt
+             ) VALUES (?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, 'synced', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+             ON CONFLICT(email) DO UPDATE SET
+               postgresId = excluded.postgresId,
+               password = excluded.password,
+               name = excluded.name,
+               staffRole = excluded.staffRole,
+               permissions = excluded.permissions,
+               storeId = excluded.storeId,
+               adminId = excluded.adminId,
+               storeName = excluded.storeName,
+               syncStatus = 'synced',
+               updatedAt = CURRENT_TIMESTAMP
+             WHERE local_users.postgresId = excluded.postgresId
+                OR (
+                  local_users.postgresId IS NULL
+                  AND local_users.syncStatus = 'pending'
+                  AND local_users.staffRole IN ('employee', 'store_manager')
+                  AND local_users.adminId = excluded.adminId
+                  AND local_users.storeId = excluded.storeId
+                )`,
+            [
+              String(user.id),
+              normalizedEmail,
+              user.password,
+              user.name,
+              user.staff_role,
+              JSON.stringify(userWithStore.permissions || []),
+              String(userWithStore.storeId),
+              String(userWithStore.adminId),
+              user.store_name || null,
+            ]
+          );
+        } catch (error) {
+          console.warn("Employee account cache deferred:", error.code || "database error");
+        }
+      }
+
       return res.json({
         user: userWithStore,
         role: user.role,
@@ -507,7 +579,29 @@ exports.loginUser = async (req, res) => {
     );
 
     if (!local) {
-      return res.status(400).json({ message: "Invalid credentials" });
+      const postgres = dbStatus();
+      if (postgresLookupFailed || !postgres.connected) {
+        return res.status(503).json({
+          message: "Administrator sign-in is unavailable because PostgreSQL is not connected. Local employee accounts can still sign in.",
+        });
+      }
+      return res.status(401).json({ message: "Invalid email or password" });
+    }
+
+    if (
+      process.env.NODE_ENV === "production" &&
+      process.env.ELECTRON_RUN !== "true" &&
+      ["employee", "store_manager"].includes(local.staffRole?.toLowerCase())
+    ) {
+      try {
+        await storeDatabase.getStorePool(local.adminId, local.storeId);
+      } catch (error) {
+        return res.status(error.statusCode || 503).json({
+          message: error.code === "STORE_DATABASE_NOT_CONFIGURED"
+            ? "Your administrator must finish store database setup before staff can sign in."
+            : "The configured store database is unavailable. Contact your administrator.",
+        });
+      }
     }
 
     // 🔒 Hard block: local cannot be admin
@@ -519,7 +613,7 @@ exports.loginUser = async (req, res) => {
 
     const match = await bcrypt.compare(password, local.password);
     if (!match) {
-      return res.status(400).json({ message: "Invalid credentials" });
+      return res.status(401).json({ message: "Invalid email or password" });
     }
 
     const user = {
@@ -541,6 +635,30 @@ exports.loginUser = async (req, res) => {
   } catch (err) {
     console.error("❌ Login error:", err);
     res.status(500).json({ message: "Login failed" });
+  }
+};
+
+exports.getStoreSetupStatus = async (req, res) => {
+  try {
+    const adminId = req.user?.adminId || req.user?.id;
+    const storeId = req.user?.storeId;
+    if (!adminId || !storeId) {
+      return res.status(409).json({
+        configured: false,
+        message: "A store must be assigned to this account before continuing.",
+      });
+    }
+
+    const configured = await storeDatabase.isStoreDatabaseConfigured(adminId, storeId);
+    if (configured && process.env.ELECTRON_RUN !== "true") {
+      await storeDatabase.getStorePool(adminId, storeId);
+    }
+    return res.json({ configured });
+  } catch (error) {
+    console.error("Store setup status check failed:", error.code || "database error");
+    return res.status(503).json({
+      message: "The configured store database could not be reached. Retry or update its connection settings.",
+    });
   }
 };
 

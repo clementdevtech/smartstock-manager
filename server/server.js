@@ -16,6 +16,8 @@ const { closeStorePools } = require("./services/storeDatabase");
 const syncOfflineSales = require("./sync/syncSales");
 const syncCustomers = require("./sync/syncCustomers");
 const syncExpenses = require("./sync/syncExpenses");
+const syncEmployees = require("./sync/syncEmployees");
+const syncStaffAccounts = require("./sync/syncStaffAccounts");
 const syncOfflineLogos = require("./sync/syncOfflineLogos");
 const { syncPendingItems } = require("./sync/syncPendingItems");
 const auditActivity = require("./middleware/auditActivity");
@@ -160,6 +162,8 @@ function runAuxSync() {
     ["inventory", syncPendingItems],
     ["customer", syncCustomers],
     ["expense and supplier payment", syncExpenses],
+    ["employee data", syncEmployees],
+    ["employee accounts", syncStaffAccounts],
   ];
   auxSyncPromise = Promise.allSettled(
     workers.map(([, worker]) => Promise.resolve().then(() => worker()))

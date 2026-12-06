@@ -13,9 +13,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Verify release configuration is present
-        if: vars.VITE_API_URL == '' || vars.VITE_ANDROID_APP_URL == ''
+        if: vars.VITE_API_URL == '' || vars.VITE_PUBLIC_SITE_URL == '' || vars.VITE_ANDROID_APP_URL == ''
         run: |
-          echo "::error::Set VITE_API_URL and VITE_ANDROID_APP_URL in GitHub Actions variables."
+          echo "::error::Set VITE_API_URL, VITE_PUBLIC_SITE_URL, and VITE_ANDROID_APP_URL in GitHub Actions variables."
           exit 1
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -34,6 +34,7 @@ jobs:
       - name: Verify production API, database, and Android CORS
         env:
           VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
           VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
         run: npm run release:preflight
 
@@ -92,6 +93,7 @@ jobs:
       - name: Build Android web assets
         env:
           VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
           VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
         run: npm run mobile:build
       - name: Set Android release version
@@ -106,7 +108,7 @@ jobs:
           fi
           echo "name=$version" >> "$GITHUB_OUTPUT"
           echo "code=$version_code" >> "$GITHUB_OUTPUT"
-      - name: Build signed Android App Bundle
+      - name: Build signed Android App Bundle and APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/smartstock-release.jks
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -116,14 +118,16 @@ jobs:
           ./android/gradlew
           -p android
           bundleRelease
+          assembleRelease
           -PandroidVersionCode=${{ steps.version.outputs.code }}
           -PandroidVersionName=${{ steps.version.outputs.name }}
-      - name: Validate signed Android bundle and calculate checksum
+      - name: Validate signed Android artifacts and calculate checksums
         shell: bash
         run: |
           bundle=android/app/build/outputs/bundle/release/app-release.aab
-          if [[ ! -s "$bundle" ]]; then
-            echo "::error::Android release bundle was not generated."
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          if [[ ! -s "$bundle" || ! -s "$apk" ]]; then
+            echo "::error::Android release bundle or APK was not generated."
             exit 1
           fi
           if ! jarsigner -verify -verbose -certs "$bundle" > "$RUNNER_TEMP/aab-signature.txt" 2>&1 ||
@@ -131,8 +135,21 @@ jobs:
             echo "::error::Android release bundle signature validation failed."
             exit 1
           fi
+          if ! "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" \
+              > "$RUNNER_TEMP/apk-signature.txt" 2>&1; then
+            echo "::error::Android release APK signature validation failed."
+            exit 1
+          fi
           sha256sum "$bundle" | tee "$bundle.sha256"
-          cat "$bundle.sha256" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$apk" | tee "$apk.sha256"
+          cat "$bundle.sha256" "$apk.sha256" >> "$GITHUB_STEP_SUMMARY"
+      - name: Create Android update manifest
+        env:
+          ANDROID_APK_PATH: android/app/build/outputs/apk/release/app-release.apk
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.name }}
+          VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
+        run: node scripts/create-android-update-manifest.mjs
       - name: Store validated Android bundle as a CI artifact
         uses: actions/upload-artifact@v4
         with:
@@ -140,6 +157,9 @@ jobs:
           path: |
             android/app/build/outputs/bundle/release/app-release.aab
             android/app/build/outputs/bundle/release/app-release.aab.sha256
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/release/app-release.apk.sha256
+            android/app/build/outputs/apk/release/latest.json
           if-no-files-found: error
 
   build:
@@ -210,6 +230,8 @@ jobs:
         if: runner.os == 'Windows'
         env:
           VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
+          VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
         run: npm run build:win -- --publish never
       - name: Validate Windows installer and calculate checksum
         if: runner.os == 'Windows'
@@ -229,12 +251,16 @@ jobs:
         if: runner.os == 'Linux'
         env:
           VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
+          VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
         run: npm run build:linux -- --publish never
 
       - name: Build macOS desktop app
         if: runner.os == 'macOS'
         env:
           VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
+          VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
         run: npm run build:mac -- --publish never
 
       - name: Upload build artifacts

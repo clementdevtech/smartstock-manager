@@ -15,6 +15,7 @@ import {
 import Modal from "../components/Modal";
 import ToggleSwitch from "../components/ToggleSwitch";
 import Toast from "../components/Toast";
+import AdminDatabaseSetupCard from "../components/AdminDatabaseSetupCard";
 
 import { api } from "../utils/api";
 import { useBusiness } from "../context/BusinessContext";
@@ -358,6 +359,7 @@ const fieldLabels = {
 
       {profile?.role?.toLowerCase() === "admin" && (
         <>
+          <AdminDatabaseSetupCard />
           <section className="space-y-4">
             <div>
               <h2 className="text-lg font-bold">Payment integrations</h2>

@@ -6,6 +6,7 @@ import { useForm } from "react-hook-form";
 import { AuthContext } from "../context/AuthContext";
 import { Navigate } from "react-router-dom";
 import AuthExperienceShell from "../components/AuthExperienceShell";
+import { getAuthErrorMessage } from "../utils/authError";
 
 
 
@@ -267,7 +268,7 @@ const onProductKeyChange = async (e) => {
      alert("Registration successful! Please login.");
        setSuccess(true);
       } catch (err) {
-         alert(err.message || "Registration failed.");
+         alert(getAuthErrorMessage(err, "register"));
       } finally {
          setLoading(false);
     }

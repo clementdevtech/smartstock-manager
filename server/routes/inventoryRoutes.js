@@ -28,8 +28,11 @@ const os = require("os");
 ===================================================== */
 
 const uploadDir = path.join(
-  process.env.APPDATA || os.homedir(),
-  "SmartStockPOS",
+  process.env.SMARTSTOCK_APP_DATA
+    || process.env.APP_DATA
+    || (process.platform === "win32"
+      ? path.join(process.env.APPDATA || os.homedir(), "SmartStockPOS")
+      : path.join(os.homedir(), ".smartstock")),
   "uploads"
 );
 

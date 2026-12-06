@@ -188,6 +188,7 @@ CREATE TABLE IF NOT EXISTS local_users (
   id INTEGER PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
   password TEXT NOT NULL,
+  postgresId TEXT,
   role TEXT NOT NULL DEFAULT 'user',
   storeId TEXT,
   storeName TEXT,
@@ -202,6 +203,27 @@ CREATE TABLE IF NOT EXISTS local_users (
   syncedAt TEXT,
   CHECK (role = 'user')
 );
+
+CREATE TABLE IF NOT EXISTS local_employees (
+  id TEXT PRIMARY KEY,
+  full_name TEXT NOT NULL,
+  phone TEXT,
+  email TEXT,
+  position TEXT,
+  adminId TEXT NOT NULL,
+  storeId TEXT NOT NULL,
+  syncStatus TEXT NOT NULL DEFAULT 'pending',
+  retryCount INTEGER NOT NULL DEFAULT 0,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  syncedAt TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_local_employees_tenant
+ON local_employees (adminId, storeId, createdAt DESC);
+
+CREATE INDEX IF NOT EXISTS idx_local_employees_sync
+ON local_employees (syncStatus, retryCount);
 
 /* =========================
    LOCAL CUSTOMERS
@@ -616,6 +638,7 @@ const migrations = {
   },
   local_users: {
     name: "TEXT",
+    postgresId: "TEXT",
     staffRole: "TEXT NOT NULL DEFAULT 'user'",
     permissions: "TEXT NOT NULL DEFAULT '[]'",
     updatedAt: "TEXT",

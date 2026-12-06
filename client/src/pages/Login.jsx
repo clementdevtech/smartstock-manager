@@ -9,6 +9,7 @@ import { useToast } from "../hooks/use-toast";
 import { Link } from "react-router-dom";
 import { getStaffHomePath } from "../config/staffAccess";
 import AuthExperienceShell from "../components/AuthExperienceShell";
+import { getAuthErrorMessage } from "../utils/authError";
 
 import {
   Card,
@@ -68,11 +69,9 @@ export default function Login() {
       }
 
     } catch (err) {
-      console.error("Login error:", err);
-
       toast({
         title: "Login failed",
-        description: err.message || "Invalid email or password",
+        description: getAuthErrorMessage(err),
         variant: "destructive",
       });
     } finally {

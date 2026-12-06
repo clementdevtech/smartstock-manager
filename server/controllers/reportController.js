@@ -2,6 +2,7 @@ const asyncHandler = require("express-async-handler");
 const { dbStatus } = require("../config/db");
 const { queryForStore } = require("../services/storeDatabase");
 const sqlite = require("../sqlite");
+const syncEmployees = require("../sync/syncEmployees");
 const toSafeCsv = require("../utils/csvExport");
 
 function getTenant(req) {
@@ -449,20 +450,32 @@ exports.exportCSV = asyncHandler(async (req, res) => {
     throw new Error("Invalid export table");
   }
 
-  let result;
-  try {
-    result = await queryForStore(
-      adminId,
-      storeId,
-      `SELECT * FROM ${allowedTables[table]}
-       WHERE admin_id=$1 AND store_id=$2`,
-      [adminId, storeId]
+  let rows;
+  if (table === "employees") {
+    await syncEmployees({ tenant: { adminId, storeId } });
+    rows = sqlite.all(
+      `SELECT id, full_name, phone, email, position,
+              adminId AS admin_id, storeId AS store_id, createdAt AS created_at
+       FROM local_employees
+       WHERE adminId = ? AND storeId = ?`,
+      [String(adminId), String(storeId)]
     );
-  } catch (err) {
-    return res.status(503).json({ message: "Export unavailable offline" });
+  } else {
+    try {
+      const result = await queryForStore(
+        adminId,
+        storeId,
+        `SELECT * FROM ${allowedTables[table]}
+         WHERE admin_id=$1 AND store_id=$2`,
+        [adminId, storeId]
+      );
+      rows = result.rows;
+    } catch (err) {
+      return res.status(503).json({ message: "Export unavailable offline" });
+    }
   }
 
-  const csv = toSafeCsv(result.rows);
+  const csv = toSafeCsv(rows);
 
   res.header("Content-Type", "text/csv");
   res.attachment(`${table}.csv`);

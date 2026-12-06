@@ -31,6 +31,9 @@ export function validateClientAssets(outputDirectory = resolve("client/dist")) {
   }
 
   const html = readFileSync(indexPath, "utf8");
+  checkFile("logo.png", "public brand logo");
+  checkFile("download/index.html", "mobile download landing page");
+
   for (const match of html.matchAll(/\b(?:src|href)\s*=\s*(["'])(.*?)\1/gi)) {
     const reference = match[2].trim();
     if (!reference || /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(reference)) continue;
