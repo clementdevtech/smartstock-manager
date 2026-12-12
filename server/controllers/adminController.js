@@ -21,9 +21,11 @@ const createUser = asyncHandler(async (req, res) => {
   if (!adminId || !storeId) {
     return res.status(400).json({ message: "A store is required to manage staff accounts" });
   }
+  const tenantDatabaseRequired =
+    role === "store_manager" ||
+    (process.env.NODE_ENV === "production" && process.env.ELECTRON_RUN !== "true");
   if (
-    process.env.NODE_ENV === "production" &&
-    process.env.ELECTRON_RUN !== "true" &&
+    tenantDatabaseRequired &&
     !(await storeDatabase.isStoreDatabaseConfigured(adminId, storeId))
   ) {
     return res.status(409).json({

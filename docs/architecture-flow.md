@@ -1,8 +1,9 @@
 # SmartStock POS — Application Flow
 
-This diagram documents the current repository implementation. It separates
-the working local/offline paths from the hosted cross-device architecture that
-is not yet connected to the Windows desktop client.
+This diagram documents the desktop, web, and mobile authentication and data
+routing paths. The default/control PostgreSQL authenticates administrators and
+resolves manager account ownership; managers are verified against their admin's
+tenant PostgreSQL, while employees authenticate from SQLite.
 
 ## Runtime and data stores
 
@@ -10,23 +11,19 @@ is not yet connected to the Windows desktop client.
 flowchart LR
     U[User] --> Installer[Windows installer]
     Installer --> Electron[Electron main process]
-    Electron --> SecureCheck{Secure config complete?}
-    SecureCheck -- No --> Setup[First-run secure setup]
-    Setup --> DPAPI[Electron safeStorage<br/>Windows DPAPI]
-    DPAPI --> Config[Encrypted per-install config<br/>JWT key, control DB URL, optional CA]
-    SecureCheck -- Yes --> Backend
-    Config --> Backend[Electron starts embedded Express backend]
+    Electron --> Backend[Electron starts embedded Express backend]
     Backend --> LocalAPI[127.0.0.1:3333]
     Backend --> SQLite[(Local SQLite<br/>userData/data.db)]
-    Backend --> ControlPG[(Configured control PostgreSQL)]
+    Backend -. Optional local configuration .-> ControlPG[(Control PostgreSQL)]
 
     Electron --> Renderer[React renderer]
     Renderer --> DesktopRouter[HashRouter on desktop]
-    DesktopRouter --> LocalAPI
+    DesktopRouter --> HostedBackend
 
     WebMobile[Web and mobile clients] --> CloudAPI[HTTPS API from VITE_API_URL]
     CloudAPI --> HostedBackend[Hosted Express backend]
     HostedBackend --> HostedControlPG[(Hosted control PostgreSQL)]
+    DesktopRouter -. Hosted service unavailable<br/>and local account cached .-> LocalAPI
 
     subgraph ControlPlane[Control plane — default PostgreSQL]
         HostedControlPG --> Admins[Admin and superadmin accounts<br/>password hashes]
@@ -47,9 +44,9 @@ flowchart LR
 
     LocalAPI --> AuthAPI[Auth, role, and page-access middleware]
     HostedBackend --> AuthAPI
-    Renderer -. Windows desktop is not routed to hosted API yet .-> HostedBackend
     AuthAPI --> Routes[API route groups<br/>auth, items, sales, customers, integrations, activity,<br/>employees, expenses, reports, forecast, targets,<br/>CSV, settings, keys, backup, admin, super-admin]
     Routes --> SQLite
+    Routes --> HostedControlPG
     Routes --> ControlPG
     Routes --> TenantPool
 
@@ -72,14 +69,18 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Renderer[Windows React app] --> LocalAPI[Embedded API<br/>127.0.0.1:3333]
-    SecureStorage[Windows secure storage<br/>control DB URL and JWT key] --> ControlConnect
+    Renderer[Windows, web, or mobile client] --> HostedAPI[Hosted HTTPS API]
+    Renderer -. Cached offline employee session .-> LocalAPI[Embedded API<br/>127.0.0.1:3333]
+    SecureStorage[Windows secure storage<br/>local JWT key] --> LocalAPI
     LocalAPI --> SQLite[(Local SQLite<br/>offline employees and pending work)]
-    LocalAPI --> ControlConnect{Control PostgreSQL reachable?}
+    HostedAPI --> ControlDB[(Default/control PostgreSQL)]
+    HostedAPI --> AuthData[Admin and staff credentials<br/>store metadata]
+    HostedAPI --> EncryptedProfile[Encrypted per-admin<br/>tenant DB URL and CA contents]
+    LocalAPI --> ControlConnect{Optional local control DB<br/>configured and reachable?}
 
-    ControlConnect -- Yes --> ControlDB[(Default or configured<br/>control PostgreSQL)]
-    ControlDB --> AuthData[Admin and staff credentials<br/>store metadata]
-    ControlDB --> EncryptedProfile[Encrypted per-admin<br/>tenant DB URL and CA]
+    ControlConnect -- Yes --> LocalControlDB[(Configured control PostgreSQL)]
+    LocalControlDB --> LocalAuthData[Local control data]
+    LocalControlDB --> LocalEncryptedProfile[Encrypted admin profiles]
     ControlDB --> LegacyConfig[Legacy per-store DB profiles]
     ControlConnect -- No --> OfflineLookup[Try cached employee login]
     OfflineLookup --> OfflineAuth{Cached employee account?}
@@ -88,8 +89,9 @@ flowchart LR
 
     LocalAPI --> Authenticated[Authenticate request and check role]
     Authenticated --> RoleAccess{Authenticated account level?}
-    RoleAccess -- Superadmin --> SuperadminAPI[Platform-level routes<br/>admins, keys, integrations, legacy store DB config]
+    RoleAccess -- Superadmin --> SuperadminAPI[Platform-level routes<br/>admins, keys, integrations, admin/store DB profiles]
     SuperadminAPI --> ControlDB
+    SuperadminAPI --> Profiles
     SuperadminAPI --> LegacyConfig
     RoleAccess -- Admin --> AdminAPI[Admin account and database-profile routes]
     AdminAPI --> ControlDB
@@ -121,54 +123,63 @@ flowchart LR
     Sync -. Tenant DB unavailable .-> Outbox
 ```
 
-In the normal connected Windows flow, SQLite and the control PostgreSQL serve
-different purposes; an admin's tenant PostgreSQL pool is opened when its
-store-level data is requested. All stores belonging to that admin share that
-tenant pool. Superadmins use the live control PostgreSQL for platform-level
-actions; the superadmin API does not route them directly to an admin's
-operational database. Admin and store-staff operational requests follow the
-tenant/legacy routing shown above. Offline employee work remains in SQLite
-and queued changes are retained until synchronization succeeds.
+In the connected flow, admin credentials are checked against the default
+control PostgreSQL. Manager ownership is resolved there, but manager passwords
+are checked against the admin-owned tenant PostgreSQL. Employee passwords are
+checked in SQLite. After authentication, the hosted backend loads the admin's
+encrypted tenant profile and routes store operations through that admin's
+shared PostgreSQL pool. The database URL and CA contents stay on the backend;
+clients do not receive a device-specific CA file path. Electron retains its
+embedded SQLite backend for employee sign-in and offline data.
 
 ## Startup and sign-in
 
 ```mermaid
 flowchart TD
     Start[Launch SmartStock] --> ReadConfig[Read Electron secure storage]
-    ReadConfig --> Complete{JWT key and PostgreSQL<br/>configuration present?}
-    Complete -- No --> FirstRun[Show secure setup]
-    FirstRun --> Validate[Validate URL and optional public CA]
-    Validate --> Save[Save values with OS secure storage]
-    Save --> StartBackend
-    Complete -- Yes --> StartBackend[Start embedded backend]
+    ReadConfig --> StartBackend[Start embedded backend<br/>with local SQLite fallback]
     StartBackend --> SQLiteInit[Initialize local SQLite]
-    StartBackend --> PGConnect[Connect to configured control PostgreSQL<br/>TLS verification enabled]
     SQLiteInit --> MainWindow[Open React login screen]
-    PGConnect --> MainWindow
 
     MainWindow --> AuthChoice{Login, register,<br/>or password reset?}
-    AuthChoice -- Register --> Register[POST /api/auth/register]
-    Register --> ControlRegistration[Create/verify account<br/>in control PostgreSQL]
-    ControlRegistration --> MainWindow
+    AuthChoice -- Admin registration --> Register[POST /api/auth/register<br/>admin registration only]
+    Register --> ControlRegistration[Create admin account<br/>in control PostgreSQL]
+    ControlRegistration --> IssueAdminJWT[Return admin token]
+    IssueAdminJWT --> DeviceInit
     AuthChoice -- Password reset --> Reset[Request and verify reset code]
     Reset --> ControlReset[Update account in control PostgreSQL]
     ControlReset --> MainWindow
-    AuthChoice -- Login --> Login[Submit email and password]
-    Login --> PGAvailable{Control PostgreSQL connected?}
-    PGAvailable -- Yes --> UserLookup[Look up admin or staff account]
-    UserLookup --> PasswordCheck{Password hash matches?}
+    AuthChoice -- Login --> Login[Submit email and password<br/>to hosted API first]
+    Login --> PGAvailable{Default PostgreSQL available?}
+    PGAvailable -- Yes --> AdminLookup[Look up admin/superadmin<br/>in default PostgreSQL]
+    AdminLookup --> AdminFound{Administrator found?}
+    AdminFound -- Yes --> AdminPassword[Verify administrator password<br/>in default PostgreSQL]
+    AdminPassword --> PasswordCheck{Password matches?}
+    AdminFound -- No --> ManagerLookup[Resolve manager's admin/store<br/>from control PostgreSQL]
+    ManagerLookup --> ManagerFound{Manager found?}
+    ManagerFound -- Yes --> TenantManagerAuth[Verify manager password<br/>in admin-owned PostgreSQL]
+    TenantManagerAuth --> LegacyMigration[If needed, migrate legacy manager<br/>account without changing password]
+    LegacyMigration --> PasswordCheck
+    ManagerFound -- No --> LocalLookup
     PasswordCheck -- No --> Invalid[401 invalid credentials]
     PasswordCheck -- Yes --> IssueJWT[Issue signed JWT]
-    IssueJWT --> CacheStaff[Cache eligible online staff<br/>for offline use]
-    CacheStaff --> AppHome[Route by role and permissions]
+    IssueJWT --> DeviceInit{Account role?}
+    DeviceInit -- Admin account --> AdminProfile{Admin tenant profile configured?}
+    AdminProfile -- No --> AdminSetup[Admin verifies tenant PostgreSQL<br/>URL and optional CA]
+    AdminSetup --> AppHome[Route by role and permissions]
+    AdminProfile -- Yes --> AppHome
+    DeviceInit -- Linked employee or manager --> DeviceReady{Admin initialized<br/>this device already?}
+    DeviceReady -- Yes --> AppHome
+    DeviceReady -- No --> RequireAdmin[Ask admin to sign in<br/>on this device first]
+    DeviceInit -- Superadmin --> AppHome
 
-    PGAvailable -- No --> LocalLookup[Look up local employee account]
-    LocalLookup --> LocalFound{Employee account cached?}
-    LocalFound -- No --> AdminUnavailable[503 admin sign-in unavailable]
-    LocalFound -- Yes --> LocalPassword{Password hash matches?}
+    PGAvailable -- No --> LocalLookup[Check local SQLite employee account]
+    LocalLookup --> EmployeeFound{Employee account found?}
+    EmployeeFound -- Yes --> LocalPassword{SQLite password matches?}
+    EmployeeFound -- No --> AdminUnavailable[Admin and manager sign-in unavailable]
     LocalPassword -- No --> Invalid
-    LocalPassword -- Yes --> IssueLocalJWT[Issue employee JWT]
-    IssueLocalJWT --> AppHome
+    LocalPassword -- Yes --> IssueEmployeeJWT[Issue employee JWT]
+    IssueEmployeeJWT --> DeviceInit
 
     AppHome --> ProtectedAPI[Protected API request]
     ProtectedAPI --> VerifyJWT[Verify JWT]
@@ -177,6 +188,9 @@ flowchart TD
     RoleRoute -- Admin --> AdminPages[Store admin: dashboard, POS, inventory,<br/>sales, reports, settings, operations,<br/>payments, customers, activity, tenant DB profile]
     RoleRoute -- Superadmin --> SuperadminPages[Platform superadmin: admins, keys,<br/>integrations, platform and store DB config]
     RoleRoute -- Staff --> StaffPages[Assigned pages only]
+    AdminPages --> CreateStaff[Create employee or manager<br/>through admin-protected staff API]
+    CreateStaff --> EmployeeAccount[Employee credentials in SQLite]
+    CreateStaff --> ManagerAccount[Manager credentials in admin PostgreSQL;<br/>routing metadata in control PostgreSQL]
 ```
 
 ## Data routing, migrations, and synchronization
@@ -188,14 +202,14 @@ flowchart TD
     AdminProfile -- Yes --> AdminPG[Connect to that admin's shared PostgreSQL]
     AdminProfile -- No --> StoreProfile{Legacy per-store profile exists?}
     StoreProfile -- Yes --> StorePG[Connect to that store's PostgreSQL]
-    StoreProfile -- No --> ControlFallback[Use control database for<br/>routes still configured there]
+    StoreProfile -- No --> SetupRequired[Return store setup required<br/>Do not query control database]
     AdminPG --> Connect{Tenant database connection<br/>and TLS verification succeed?}
     StorePG --> Connect
     Connect -- No --> Error[Return database/service error<br/>Do not silently switch databases]
     Connect -- Yes --> Migration[Apply pending store schema migrations]
     Migration -- Success --> ScopedQuery[Execute query scoped by<br/>adminId and storeId]
     Migration -- Failure --> Error
-    ControlFallback --> ScopedQuery
+    SetupRequired --> Error
 
     AdminSetup[Authenticated admin saves URL and optional CA] --> Guard[Reject known legacy/control data<br/>that would be hidden by a switch]
     Guard --> Verify[Verify public host, TLS, permissions,<br/>and provision schema]
@@ -210,20 +224,34 @@ flowchart TD
     TenantPool -. Unavailable .-> Pending
 ```
 
-## Current boundaries and incomplete release wiring
+## Deployment and offline notes
 
-- The Windows app uses an embedded backend and sends API calls to
-  `127.0.0.1:3333`. Its control PostgreSQL URL and optional CA are configured
-  per installation, and its JWT signing key is unique per installation;
-  database credentials are not bundled in the installer.
+- Desktop builds use `VITE_API_URL` for hosted API requests. The embedded
+  backend starts with local SQLite so first-run authentication does not require
+  a tenant database or a per-device PostgreSQL prompt. It remains available
+  for cached local employee sessions and offline work.
 - The hosted API can keep the default/control PostgreSQL credentials and the
   `SMARTSTOCK_SECRET_ENCRYPTION_KEY` in its server-side secret manager. The
-  admin database profile API stores an admin's tenant URL and CA encrypted in
-  that control database. The admin's stores share the tenant database.
-- The Windows client is not yet routed to that hosted API, so admin database
-  profiles do not yet follow a user across Windows installations.
+  admin database profile API stores the tenant URL and CA certificate contents
+  encrypted in the control database. The profile follows the admin across
+  desktop and mobile clients without exposing credentials or local file paths.
+- `SMARTSTOCK_DATABASE_URL`, `SMARTSTOCK_JWT_SECRET`, and
+  `SMARTSTOCK_SECRET_ENCRYPTION_KEY` belong in the production host's secret
+  settings, never in the repository or desktop build. The public
+  `prod-ca-2021.crt` trust certificate is bundled for TLS verification; it is
+  not a database credential.
+- On a new device, the admin must sign in once and confirm the profile is
+  configured before linked employee and manager accounts can use that device.
+- Store database pools are opened lazily after an admin-wide or legacy store
+  profile is found. Unconfigured store requests return a setup-required error
+  in every runtime, including Electron development; they never fall through to
+  the control database. Background sync waits for the control PostgreSQL to be
+  connected.
 - Existing per-store profiles remain supported for compatibility. A configured
   tenant database failure does not fall back to another database.
+- Superadmins can view profile status and set or remove admin-wide and
+  per-store database profiles. Connection URLs and CA contents remain encrypted;
+  profile removal does not delete the tenant database.
 - Sales analytics currently aggregates tenant databases when requested;
   ranking snapshots are not persisted to the control database. `/api/health`
   reports backend/PostgreSQL live status but does not store a health history.

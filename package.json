@@ -1,12 +1,12 @@
 {
   "name": "smartstock-desktop",
-  "version": "1.2.8",
+  "version": "1.2.9",
   "private": true,
   "main": "electron/main.js",
   "author": "Clement DevTech",
   "description": "SmartStock POS – Offline-first inventory & sales system",
   "engines": {
-    "node": "^20.11.0 || ^22.0.0 || ^23.0.0 || ^24.0.0 || ^25.0.0"
+    "node": "^22.12.0 || ^23.0.0 || ^24.0.0 || ^25.0.0"
   },
   "devDependencies": {
     "@capacitor/android": "^7.6.11",
@@ -14,18 +14,17 @@
     "@capacitor/core": "^7.6.11",
     "concurrently": "^9.2.1",
     "cross-env": "^7.0.3",
-    "electron": "^40.4.1",
-    "electron-builder": "^26.7.0",
-    "electron-rebuild": "^3.2.9",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "wait-on": "^7.2.0"
   },
   "dependencies": {
     "@zxing/browser": "^0.1.5",
     "@zxing/library": "^0.21.3",
     "bcryptjs": "^2.4.3",
-    "better-sqlite3": "^12.6.2",
+    "better-sqlite3": "^13.2.0",
     "bindings": "^1.5.0",
-    "cloudinary": "^1.41.3",
+    "cloudinary": "^2.11.0",
     "cors": "^2.8.5",
     "csv-parser": "^3.2.0",
     "dotenv": "^17.2.3",
@@ -40,13 +39,21 @@
     "helmet": "^8.1.0",
     "json2csv": "^6.0.0-alpha.2",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.4.0",
+    "mongoose": "^9.13.4",
     "morgan": "^1.10.0",
     "multer": "^1.4.5-lts.1",
-    "multer-storage-cloudinary": "^4.0.0",
-    "nodemailer": "^7.0.11",
     "pdfkit": "^0.17.2",
     "pg": "^8.18.0"
+  },
+  "overrides": {
+    "exceljs": {
+      "archiver": "^8.0.0",
+      "readdir-glob": "^4.0.0",
+      "minimatch": "^11.0.12",
+      "unzipper": "^0.12.5",
+      "uuid": "^11.1.1"
+    },
+    "qs": "^6.16.1"
   },
   "scripts": {
     "dev:client": "cd client && npm run dev",
@@ -81,6 +88,7 @@
       "electron/**/*",
       "client/dist/**/*",
       "server/**/*",
+      "prod-ca-2021.crt",
       "!server/node_modules/**/*",
       "package.json",
       "!server/.env",
@@ -131,6 +139,7 @@
     },
     "linux": {
       "icon": "build",
+      "maintainer": "Clement DevTech <support@netsafehub.com>",
       "target": [
         "AppImage",
         "deb"
@@ -146,6 +155,13 @@
             "x64",
             "arm64"
           ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
         }
       ],
       "artifactName": "SmartStock-POS-${version}-${arch}.dmg",
@@ -155,7 +171,7 @@
     }
   },
   "allowScripts": {
-    "electron@40.8.5": true,
-    "better-sqlite3@12.8.0": true
+    "electron@45.7.0": true,
+    "better-sqlite3@13.2.0": true
   }
 }

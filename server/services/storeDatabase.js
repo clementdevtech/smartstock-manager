@@ -5,7 +5,7 @@ const path = require("node:path");
 const net = require("node:net");
 const { lookup } = require("node:dns/promises");
 const { Pool } = require("pg");
-const { query: controlQuery, getPool: getControlPool } = require("../config/db");
+const { query: controlQuery } = require("../config/db");
 const { decryptSecret } = require("../utils/secretVault");
 const { createPostgresTlsOptions } = require("../utils/postgresCa");
 
@@ -47,7 +47,6 @@ function isPublicAddress(address) {
 
 function createStoreDatabaseService({
   controlQuery: queryControl = controlQuery,
-  controlPool: controlPoolGetter = getControlPool,
   PoolClass = Pool,
   lookupHost = lookup,
   decrypt = decryptSecret,
@@ -56,7 +55,6 @@ function createStoreDatabaseService({
   const pendingPools = new Map();
   let controlSchemaReady;
   let adminConfigSchemaReady;
-  let controlOperationsSchemaReady;
   let controlStorePreferencesSchemaReady;
   let controlInventoryOptionsSchemaReady;
   const adminDatabaseChecks = new Map();
@@ -132,22 +130,6 @@ function createStoreDatabaseService({
       [String(adminId), String(storeId)],
     );
     return storeConfig.rows.length > 0;
-  }
-
-  async function ensureControlOperationsSchema() {
-    if (!controlOperationsSchemaReady) {
-      const migration = STORE_MIGRATIONS.find(
-        ({ version }) => version === OPERATIONS_SCHEMA_VERSION
-      );
-      if (!migration) {
-        throw new Error("Store operations schema migration is missing");
-      }
-      controlOperationsSchemaReady = queryControl(migration.sql).catch((error) => {
-        controlOperationsSchemaReady = null;
-        throw error;
-      });
-    }
-    await controlOperationsSchemaReady;
   }
 
   async function ensureControlStorePreferencesSchema() {
@@ -398,7 +380,7 @@ function createStoreDatabaseService({
     const pending = (async () => {
       await ensureAdminDatabaseConfigTable();
       const result = await queryControl(
-        `SELECT ciphertext, iv, auth_tag, schema_version
+        `SELECT ciphertext, iv, auth_tag, schema_version, updated_at
          FROM smartstock_admin_database_configs
          WHERE admin_id = $1`,
         [id],
@@ -484,16 +466,28 @@ function createStoreDatabaseService({
       const config = result.rows[0];
       if (!config) return null;
 
-      const connectionString = decrypt({
+      const decryptedConfig = decrypt({
         ciphertext: config.ciphertext,
         iv: config.iv,
         authTag: config.auth_tag,
       });
+      let connectionString = decryptedConfig;
+      let caCertificate = null;
+      try {
+        const parsedConfig = JSON.parse(decryptedConfig);
+        if (typeof parsedConfig?.connectionString === "string") {
+          connectionString = parsedConfig.connectionString;
+          caCertificate = parsedConfig.caCertificate || null;
+        }
+      } catch {
+        // Existing per-store profiles contain only the encrypted URL.
+      }
       return createAndCachePool({
         key,
         adminId,
         storeId,
         connectionString,
+        caCertificate,
         schemaVersion: config.schema_version,
         updateSchemaVersion: () => queryControl(
           `UPDATE smartstock_tenant_database_configs
@@ -523,27 +517,20 @@ function createStoreDatabaseService({
     if (adminPool) return adminPool;
     const legacyPool = await loadLegacyStorePool(adminId, storeId);
     if (legacyPool) return legacyPool;
-    if (process.env.NODE_ENV === "production" && process.env.ELECTRON_RUN !== "true") {
-      throw Object.assign(
-        new Error("Store setup is incomplete. The administrator must configure the store database first."),
-        { statusCode: 409, code: "STORE_DATABASE_NOT_CONFIGURED" },
-      );
-    }
-    return null;
+    throw Object.assign(
+      new Error("Store setup is incomplete. The administrator must configure the store database first."),
+      { statusCode: 409, code: "STORE_DATABASE_NOT_CONFIGURED" },
+    );
   }
 
   async function queryForStore(adminId, storeId, sql, params = []) {
     const pool = await getStorePool(adminId, storeId);
-    if (pool) return pool.query(sql, params);
-    await ensureControlOperationsSchema();
-    if (/\bitems\b/i.test(sql)) await ensureControlInventoryOptionsSchema();
-    return queryControl(sql, params);
+    return pool.query(sql, params);
   }
 
   async function withStoreTransaction(adminId, storeId, callback) {
     const storePool = await getStorePool(adminId, storeId);
-    if (!storePool) await ensureControlOperationsSchema();
-    const client = await (storePool || controlPoolGetter()).connect();
+    const client = await storePool.connect();
     let transactionStarted = false;
     try {
       await client.query("BEGIN");

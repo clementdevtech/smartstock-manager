@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../../utils/api";
 
-export default function SalesTargetPanel() {
+export default function SalesTargetPanel({ onTargetGenerated }) {
   const [period, setPeriod] = useState("daily");
   const [loading, setLoading] = useState(false);
   const [target, setTarget] = useState(null);
@@ -13,7 +13,15 @@ export default function SalesTargetPanel() {
 
     try {
       const res = await api("/api/reports/auto", "POST", { period });
-      setTarget(res);
+      if (
+        !res?.target ||
+        (res.target.target_amount == null && res.target.targetAmount == null)
+      ) {
+        throw new Error("Target generation returned no target data");
+      }
+
+      setTarget(res.target);
+      onTargetGenerated?.();
     } catch (err) {
       console.error(err);
       setError(err.message);
@@ -21,6 +29,10 @@ export default function SalesTargetPanel() {
       setLoading(false);
     }
   };
+
+  const targetAmount = target?.target_amount ?? target?.targetAmount;
+  const baselineAvg = target?.baseline_avg ?? target?.baselineAvg;
+  const growthFactor = target?.growth_factor ?? target?.growthFactor;
 
   return (
     <div className="bg-white rounded-xl shadow p-5">
@@ -53,16 +65,19 @@ export default function SalesTargetPanel() {
       {target && (
         <div className="mt-4 text-sm">
           <p>
-            <strong>Target:</strong> {target.target_amount}
+            <strong>Target:</strong> {targetAmount}
           </p>
-          <p>
-            <strong>Baseline Avg:</strong>{" "}
-            {Math.round(target.baseline_avg)}
-          </p>
-          <p>
-            <strong>Growth Bias:</strong>{" "}
-            {(target.growth_factor * 100).toFixed(1)}%
-          </p>
+          {baselineAvg != null && (
+            <p>
+              <strong>Baseline Avg:</strong> {Math.round(baselineAvg)}
+            </p>
+          )}
+          {growthFactor != null && (
+            <p>
+              <strong>Growth Bias:</strong>{" "}
+              {(growthFactor * 100).toFixed(1)}%
+            </p>
+          )}
         </div>
       )}
     </div>

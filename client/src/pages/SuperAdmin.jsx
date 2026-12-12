@@ -93,6 +93,13 @@ export default function SuperAdmin() {
   const [savingPlatformProvider, setSavingPlatformProvider] = useState("");
   const [integrationError, setIntegrationError] = useState("");
   const [selectedPlatformProvider, setSelectedPlatformProvider] = useState("mpesa");
+  const [adminDatabaseConfigs, setAdminDatabaseConfigs] = useState([]);
+  const [adminDatabaseDrafts, setAdminDatabaseDrafts] = useState({});
+  const [adminDatabaseCaFiles, setAdminDatabaseCaFiles] = useState({});
+  const [loadingAdminDatabases, setLoadingAdminDatabases] = useState(false);
+  const [savingAdminDatabase, setSavingAdminDatabase] = useState("");
+  const [storeDatabaseCaFiles, setStoreDatabaseCaFiles] = useState({});
+  const [deletingDatabaseProfile, setDeletingDatabaseProfile] = useState("");
   const [storeDatabaseConfigs, setStoreDatabaseConfigs] = useState([]);
   const [storeDatabaseDrafts, setStoreDatabaseDrafts] = useState({});
   const [loadingStoreDatabases, setLoadingStoreDatabases] = useState(false);
@@ -176,9 +183,23 @@ export default function SuperAdmin() {
     }
   }, []);
 
+  const refreshAdminDatabaseConfigs = useCallback(async () => {
+    setLoadingAdminDatabases(true);
+    setStoreDatabaseError("");
+    try {
+      const result = await api("/api/super-admin/admin-databases", "GET");
+      setAdminDatabaseConfigs(result.admins || []);
+    } catch (err) {
+      setStoreDatabaseError(err.message || "Could not load administrator database profiles");
+    } finally {
+      setLoadingAdminDatabases(false);
+    }
+  }, []);
+
   useEffect(() => {
     refreshStoreDatabaseConfigs();
-  }, [refreshStoreDatabaseConfigs]);
+    refreshAdminDatabaseConfigs();
+  }, [refreshAdminDatabaseConfigs, refreshStoreDatabaseConfigs]);
 
   const savePlatformProvider = async (provider) => {
     setSavingPlatformProvider(provider);
@@ -206,17 +227,97 @@ export default function SuperAdmin() {
     setSavingStoreDatabase(storeId);
     setStoreDatabaseError("");
     try {
+      const caFile = storeDatabaseCaFiles[storeId];
       await api(
         `/api/super-admin/stores/${encodeURIComponent(storeId)}/database`,
         "PUT",
-        { connectionString }
+        {
+          connectionString,
+          caCertificate: caFile ? await caFile.text() : undefined,
+        }
       );
       setStoreDatabaseDrafts((drafts) => ({ ...drafts, [storeId]: "" }));
+      setStoreDatabaseCaFiles((files) => ({ ...files, [storeId]: null }));
       await refreshStoreDatabaseConfigs();
     } catch (err) {
       setStoreDatabaseError(err.message || "Could not verify and save this database");
     } finally {
       setSavingStoreDatabase("");
+    }
+  };
+
+  const saveAdminDatabase = async (adminId) => {
+    const connectionString = adminDatabaseDrafts[adminId] || "";
+    if (!connectionString.trim()) {
+      setStoreDatabaseError("Enter the administrator’s PostgreSQL connection string.");
+      return;
+    }
+
+    setSavingAdminDatabase(adminId);
+    setStoreDatabaseError("");
+    try {
+      const caFile = adminDatabaseCaFiles[adminId];
+      await api(
+        `/api/super-admin/admins/${encodeURIComponent(adminId)}/database`,
+        "PUT",
+        {
+          connectionString,
+          caCertificate: caFile ? await caFile.text() : undefined,
+        },
+      );
+      setAdminDatabaseDrafts((drafts) => ({ ...drafts, [adminId]: "" }));
+      setAdminDatabaseCaFiles((files) => ({ ...files, [adminId]: null }));
+      await Promise.all([refreshAdminDatabaseConfigs(), refreshStoreDatabaseConfigs()]);
+    } catch (err) {
+      setStoreDatabaseError(err.message || "Could not verify and save this administrator database");
+    } finally {
+      setSavingAdminDatabase("");
+    }
+  };
+
+  const deleteAdminDatabase = async (admin) => {
+    if (!window.confirm(
+      `Remove the shared database profile for ${admin.adminEmail || admin.adminName}? Store data will remain in PostgreSQL, but this app will stop routing to it.`,
+    )) {
+      return;
+    }
+
+    const profileKey = `admin:${admin.adminId}`;
+    setDeletingDatabaseProfile(profileKey);
+    setStoreDatabaseError("");
+    try {
+      await api(
+        `/api/super-admin/admins/${encodeURIComponent(admin.adminId)}/database`,
+        "DELETE",
+      );
+      await Promise.all([refreshAdminDatabaseConfigs(), refreshStoreDatabaseConfigs()]);
+    } catch (err) {
+      setStoreDatabaseError(err.message || "Could not remove the administrator database profile");
+    } finally {
+      setDeletingDatabaseProfile("");
+    }
+  };
+
+  const deleteStoreDatabase = async (store) => {
+    if (!window.confirm(
+      `Remove the database profile for ${store.storeName || "this store"}? This does not delete database data.`,
+    )) {
+      return;
+    }
+
+    const profileKey = `store:${store.storeId}`;
+    setDeletingDatabaseProfile(profileKey);
+    setStoreDatabaseError("");
+    try {
+      await api(
+        `/api/super-admin/stores/${encodeURIComponent(store.storeId)}/database`,
+        "DELETE",
+      );
+      await refreshStoreDatabaseConfigs();
+    } catch (err) {
+      setStoreDatabaseError(err.message || "Could not remove the store database profile");
+    } finally {
+      setDeletingDatabaseProfile("");
     }
   };
 
@@ -401,7 +502,7 @@ export default function SuperAdmin() {
         {statusError && <p role="alert" className="text-sm text-rose-700">{statusError}</p>}
         {platformStatus?.salesAnalyticsPartial && (
           <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-            Sales analytics could not be loaded for {platformStatus.salesAnalyticsUnavailableStores?.length || 0} store(s). Check those stores' database connections.
+            Sales analytics could not be loaded for {platformStatus.salesAnalyticsUnavailableStores?.length || 0} store(s). Check those stores&apos; database connections.
           </p>
         )}
         {platformStatus && (
@@ -592,10 +693,11 @@ export default function SuperAdmin() {
         className={`space-y-4 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6 ${activeSection === "databases" ? "" : "hidden"}`}
       >
         <div>
-          <h2 className="font-bold">Store database connections</h2>
+          <h2 className="font-bold">Database profiles and credentials</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Superadmin-only setup. Connections are verified with TLS and encrypted before storage.
-            Saving a connection does not yet route store operations or move existing data.
+            Superadmin-only controls for shared admin and per-store PostgreSQL profiles.
+            URLs and CA certificates are verified and encrypted before storage; saved values
+            are never returned to the browser. The encryption key remains in the server secret manager.
           </p>
         </div>
         {storeDatabaseError && (
@@ -604,6 +706,92 @@ export default function SuperAdmin() {
         {loadingStoreDatabases && (
           <p className="text-sm text-slate-500">Loading stores…</p>
         )}
+        {loadingAdminDatabases && (
+          <p className="text-sm text-slate-500">Loading administrator profiles…</p>
+        )}
+        <div className="space-y-3">
+          <h3 className="text-sm font-bold">Shared administrator profiles</h3>
+          {!loadingAdminDatabases && adminDatabaseConfigs.length === 0 && (
+            <p className="text-sm text-slate-500">No administrator accounts are provisioned.</p>
+          )}
+          <div className="grid gap-4 xl:grid-cols-2">
+            {adminDatabaseConfigs.map((admin) => (
+              <section
+                key={admin.adminId}
+                className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-800"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h4 className="font-semibold">{admin.adminName || "Administrator"}</h4>
+                    <p className="text-xs text-slate-500">
+                      {admin.adminEmail || admin.adminId} · {admin.storeCount} store(s)
+                    </p>
+                  </div>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                    admin.configured
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+                      : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  }`}>
+                    {admin.configured ? "Shared profile saved" : "Not configured"}
+                  </span>
+                </div>
+                <label className="block space-y-1 text-sm">
+                  <span>PostgreSQL connection string</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={adminDatabaseDrafts[admin.adminId] || ""}
+                    onChange={(event) => setAdminDatabaseDrafts((drafts) => ({
+                      ...drafts,
+                      [admin.adminId]: event.target.value,
+                    }))}
+                    placeholder={admin.configured ? "Enter a new URL to replace the saved connection" : "postgresql://user:password@host:5432/database"}
+                    className={fieldClass}
+                  />
+                </label>
+                <label className="block space-y-1 text-sm">
+                  <span>CA certificate (optional)</span>
+                  <input
+                    type="file"
+                    accept=".pem,.crt,.cer"
+                    className={fieldClass}
+                    onChange={(event) => setAdminDatabaseCaFiles((files) => ({
+                      ...files,
+                      [admin.adminId]: event.target.files?.[0] || null,
+                    }))}
+                  />
+                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-slate-500">
+                    {admin.updatedAt
+                      ? `Updated ${new Date(admin.updatedAt).toLocaleString()}`
+                      : "TLS certificate verification is required."}
+                  </p>
+                  <div className="flex gap-2">
+                    {admin.configured && (
+                      <button
+                        type="button"
+                        className="rounded-xl border border-rose-300 px-4 py-2 text-sm font-semibold text-rose-700 disabled:opacity-50"
+                        onClick={() => deleteAdminDatabase(admin)}
+                        disabled={deletingDatabaseProfile === `admin:${admin.adminId}`}
+                      >
+                        {deletingDatabaseProfile === `admin:${admin.adminId}` ? "Removing…" : "Remove"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="rounded-xl bg-violet-700 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+                      onClick={() => saveAdminDatabase(admin.adminId)}
+                      disabled={savingAdminDatabase === admin.adminId}
+                    >
+                      {savingAdminDatabase === admin.adminId ? "Verifying…" : "Verify and save"}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            ))}
+          </div>
+        </div>
         {!loadingStoreDatabases && storeDatabaseConfigs.length === 0 && (
           <p className="text-sm text-slate-500">No stores are provisioned yet.</p>
         )}
@@ -623,37 +811,78 @@ export default function SuperAdmin() {
                     ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
                     : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
                 }`}>
-                  {store.configured ? "Connection saved" : "Not configured"}
+                  {store.adminDatabaseConfigured
+                    ? "Shared admin profile active"
+                    : store.storeDatabaseConfigured
+                      ? "Store profile saved"
+                      : "Not configured"}
                 </span>
               </div>
-              <label className="block space-y-1 text-sm">
-                <span>PostgreSQL connection string</span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={storeDatabaseDrafts[store.storeId] || ""}
-                  onChange={(event) => setStoreDatabaseDrafts((drafts) => ({
-                    ...drafts,
-                    [store.storeId]: event.target.value,
-                  }))}
-                  placeholder={store.configured ? "Enter a new URL to replace the saved connection" : "postgresql://user:password@host:5432/database"}
-                  className={fieldClass}
-                />
-              </label>
+              {store.adminDatabaseConfigured ? (
+                <p className="text-xs text-slate-500">
+                  This store uses its administrator’s shared database profile.
+                  {store.storeDatabaseConfigured && " A saved store-specific override is inactive while the shared profile exists."}
+                </p>
+              ) : (
+                <>
+                  <label className="block space-y-1 text-sm">
+                    <span>PostgreSQL connection string</span>
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={storeDatabaseDrafts[store.storeId] || ""}
+                      onChange={(event) => setStoreDatabaseDrafts((drafts) => ({
+                        ...drafts,
+                        [store.storeId]: event.target.value,
+                      }))}
+                      placeholder={store.storeDatabaseConfigured ? "Enter a new URL to replace the saved connection" : "postgresql://user:password@host:5432/database"}
+                      className={fieldClass}
+                    />
+                  </label>
+                  <label className="block space-y-1 text-sm">
+                    <span>CA certificate (optional)</span>
+                    <input
+                      type="file"
+                      accept=".pem,.crt,.cer"
+                      className={fieldClass}
+                      onChange={(event) => setStoreDatabaseCaFiles((files) => ({
+                        ...files,
+                        [store.storeId]: event.target.files?.[0] || null,
+                      }))}
+                    />
+                  </label>
+                </>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-slate-500">
-                  {store.configured
-                    ? `Verified ${store.updatedAt ? new Date(store.updatedAt).toLocaleString() : ""}`
-                    : "TLS certificate verification is required."}
+                  {store.storeDatabaseConfigured
+                    ? `Store profile verified ${store.updatedAt ? new Date(store.updatedAt).toLocaleString() : ""}`
+                    : store.adminDatabaseConfigured
+                      ? `Shared profile updated ${store.adminDatabaseUpdatedAt ? new Date(store.adminDatabaseUpdatedAt).toLocaleString() : ""}`
+                      : "TLS certificate verification is required."}
                 </p>
-                <button
-                  type="button"
-                  className="rounded-xl bg-violet-700 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
-                  onClick={() => saveStoreDatabase(store.storeId)}
-                  disabled={savingStoreDatabase === store.storeId}
-                >
-                  {savingStoreDatabase === store.storeId ? "Verifying…" : "Verify and save"}
-                </button>
+                <div className="flex gap-2">
+                  {store.storeDatabaseConfigured && (
+                    <button
+                      type="button"
+                      className="rounded-xl border border-rose-300 px-4 py-2 text-sm font-semibold text-rose-700 disabled:opacity-50"
+                      onClick={() => deleteStoreDatabase(store)}
+                      disabled={deletingDatabaseProfile === `store:${store.storeId}`}
+                    >
+                      {deletingDatabaseProfile === `store:${store.storeId}` ? "Removing…" : "Remove store profile"}
+                    </button>
+                  )}
+                  {!store.adminDatabaseConfigured && (
+                    <button
+                      type="button"
+                      className="rounded-xl bg-violet-700 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-800 disabled:opacity-50"
+                      onClick={() => saveStoreDatabase(store.storeId)}
+                      disabled={savingStoreDatabase === store.storeId}
+                    >
+                      {savingStoreDatabase === store.storeId ? "Verifying…" : "Verify and save"}
+                    </button>
+                  )}
+                </div>
               </div>
               <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
                 {store.salesRoutingEnabled &&

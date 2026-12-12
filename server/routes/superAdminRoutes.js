@@ -9,8 +9,15 @@ const {
   getPlatformIntegrations,
   savePlatformIntegration,
   getStoreDatabaseConfigs,
+  getAdminDatabaseConfigs,
   saveTenantDatabase,
+  deleteTenantDatabase,
 } = require("../controllers/integrationController");
+const {
+  getAdminDatabaseConfig,
+  saveAdminDatabaseConfig,
+  deleteAdminDatabaseConfig,
+} = require("../controllers/adminDatabaseController");
 const { protect } = require("../middleware/authMiddleware");
 const { requireSuperAdmin } = require("../middleware/superAdminMiddleware");
 const {
@@ -49,6 +56,11 @@ router.get("/platform-status", getPlatformStatus);
 router.get("/integrations", getPlatformIntegrations);
 router.put("/integrations/:provider", savePlatformIntegration);
 router.get("/store-databases", getStoreDatabaseConfigs);
+router.get("/admin-databases", getAdminDatabaseConfigs);
+router.get("/admins/:adminId/database", getAdminDatabaseConfig);
+router.put("/admins/:adminId/database", saveAdminDatabaseConfig);
+router.delete("/admins/:adminId/database", deleteAdminDatabaseConfig);
 router.put("/stores/:storeId/database", saveTenantDatabase);
+router.delete("/stores/:storeId/database", deleteTenantDatabase);
 
 module.exports = router;

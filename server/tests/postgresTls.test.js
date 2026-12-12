@@ -3,8 +3,16 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { X509Certificate } = require("node:crypto");
 const { rootCertificates } = require("node:tls");
 const { buildPoolConfig, dbStatus } = require("../config/db");
+const testCaCertificate = rootCertificates.find((certificate) => {
+  const parsed = new X509Certificate(certificate);
+  const now = Date.now();
+  return parsed.ca &&
+    Date.parse(parsed.validFrom) <= now &&
+    Date.parse(parsed.validTo) >= now;
+});
 
 const ENV_KEYS = [
   "DATABASE_URL",
@@ -34,7 +42,11 @@ function withEnvironment(values, callback) {
 
 test("PostgreSQL TLS trusts a configured CA without disabling certificate validation", () => {
   const caPath = path.join(os.tmpdir(), `smartstock-ca-${process.pid}.crt`);
-  const caCertificate = rootCertificates[0];
+  const caCertificate = testCaCertificate;
+  const bundledCaCertificate = fs.readFileSync(
+    path.resolve(__dirname, "../../prod-ca-2021.crt"),
+    "utf8",
+  ).trim();
   assert.ok(caCertificate);
 
   try {
@@ -50,6 +62,7 @@ test("PostgreSQL TLS trusts a configured CA without disabling certificate valida
 
       assert.equal(config.ssl.rejectUnauthorized, true);
       assert.ok(config.ssl.ca.includes(caCertificate));
+      assert.ok(config.ssl.ca.includes(bundledCaCertificate));
       assert.equal(config.ssl.ca.length > 1, true);
       assert.equal(parsedUrl.searchParams.has("sslmode"), false);
       assert.equal(parsedUrl.searchParams.has("sslrootcert"), false);
@@ -59,6 +72,53 @@ test("PostgreSQL TLS trusts a configured CA without disabling certificate valida
   } finally {
     fs.rmSync(caPath, { force: true });
   }
+});
+
+test("PostgreSQL TLS uses the bundled production CA when no CA is configured", () => {
+  withEnvironment({
+    DATABASE_URL: "postgresql://dbuser:secret@db.example.test:5432/postgres",
+  }, () => {
+    const config = buildPoolConfig();
+    const bundledCa = fs.readFileSync(
+      path.resolve(__dirname, "../../prod-ca-2021.crt"),
+      "utf8",
+    ).trim();
+
+    assert.equal(config.ssl.rejectUnauthorized, true);
+    assert.ok(config.ssl.ca.includes(bundledCa));
+  });
+});
+
+test("PostgreSQL TLS falls back to the bundled CA when the configured CA file is missing", () => {
+  const missingCaPath = path.join(
+    os.tmpdir(),
+    `smartstock-missing-ca-${process.pid}.crt`,
+  );
+  const warnings = [];
+  const originalWarn = console.warn;
+
+  console.warn = (message) => warnings.push(message);
+  try {
+    withEnvironment({
+      DATABASE_URL: "postgresql://dbuser:secret@db.example.test:5432/postgres",
+      PGSSL_CA: missingCaPath,
+    }, () => {
+      const config = buildPoolConfig();
+      const bundledCa = fs.readFileSync(
+        path.resolve(__dirname, "../../prod-ca-2021.crt"),
+        "utf8",
+      ).trim();
+
+      assert.equal(config.ssl.rejectUnauthorized, true);
+      assert.ok(config.ssl.ca.includes(bundledCa));
+    });
+  } finally {
+    console.warn = originalWarn;
+    fs.rmSync(missingCaPath, { force: true });
+  }
+
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /using the bundled CA certificate/);
 });
 
 test("desktop and production TLS cannot be disabled or bypass certificate verification", () => {
@@ -97,23 +157,30 @@ test("desktop and production TLS cannot be disabled or bypass certificate verifi
 });
 
 test("invalid or private-key PostgreSQL CA settings fail safely", () => {
-  for (const ca of [
-    "not-a-certificate",
-    "-----BEGIN PRIVATE KEY-----\nprivate\n-----END PRIVATE KEY-----",
-  ]) {
-    withEnvironment({
-      DATABASE_URL: "postgresql://dbuser:secret@db.example.test:5432/postgres",
-      PGSSL_CA: ca,
-    }, () => {
-      assert.throws(
-        () => buildPoolConfig(),
-        (error) => {
-          assert.equal(error.code, "SMARTSTOCK_PG_TLS_CONFIG");
-          assert.equal(error.message.includes("secret"), false);
-          return true;
-        },
-      );
-    });
+  const invalidCaPath = path.join(os.tmpdir(), `smartstock-invalid-ca-${process.pid}.crt`);
+  fs.writeFileSync(invalidCaPath, "not-a-certificate");
+
+  try {
+    for (const ca of [
+      invalidCaPath,
+      "-----BEGIN PRIVATE KEY-----\nprivate\n-----END PRIVATE KEY-----",
+    ]) {
+      withEnvironment({
+        DATABASE_URL: "postgresql://dbuser:secret@db.example.test:5432/postgres",
+        PGSSL_CA: ca,
+      }, () => {
+        assert.throws(
+          () => buildPoolConfig(),
+          (error) => {
+            assert.equal(error.code, "SMARTSTOCK_PG_TLS_CONFIG");
+            assert.equal(error.message.includes("secret"), false);
+            return true;
+          },
+        );
+      });
+    }
+  } finally {
+    fs.rmSync(invalidCaPath, { force: true });
   }
 });
 

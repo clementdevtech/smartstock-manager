@@ -63,6 +63,32 @@ function getDatabaseIdentity(connectionString) {
   }
 }
 
+function redactDatabaseConnectionDetails(message, connectionString, parsedUrl) {
+  const sensitiveValues = new Set([
+    connectionString,
+    parsedUrl.host,
+    parsedUrl.hostname,
+    parsedUrl.username,
+    parsedUrl.password,
+    parsedUrl.pathname,
+  ]);
+  for (const value of [parsedUrl.username, parsedUrl.password, parsedUrl.pathname]) {
+    try {
+      sensitiveValues.add(decodeURIComponent(value));
+    } catch {
+      sensitiveValues.add(value);
+    }
+  }
+
+  let safeMessage = typeof message === "string" ? message : "unknown error";
+  for (const value of sensitiveValues) {
+    if (value) safeMessage = safeMessage.split(value).join("[redacted]");
+  }
+  return safeMessage
+    .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, "[redacted connection URL]")
+    .slice(0, 300);
+}
+
 async function hasExistingTenantDatabaseProfiles(adminId) {
   await ensureLegacyStoreDatabaseConfigTable();
   const { rows } = await database.query(
@@ -94,10 +120,18 @@ async function hasControlStoreData(adminId) {
 }
 
 function getAdminId(req) {
-  const adminId = req.user?.adminId || req.user?.id;
-  if (!adminId || req.user?.role?.toLowerCase() !== "admin") {
+  const role = req.user?.role?.toLowerCase();
+  const adminId = role === "superadmin"
+    ? req.params?.adminId
+    : req.user?.adminId || req.user?.id;
+  if (!adminId || !["admin", "superadmin"].includes(role)) {
     throw Object.assign(new Error("Store administrator access only"), {
       statusCode: 403,
+    });
+  }
+  if (String(adminId).length > 128) {
+    throw Object.assign(new Error("A valid administrator ID is required"), {
+      statusCode: 400,
     });
   }
   return String(adminId);
@@ -204,14 +238,25 @@ const saveAdminDatabaseConfig = asyncHandler(async (req, res) => {
   }
 
   let pool;
+  let verificationStage = "connection";
   try {
     pool = await storeDatabase.createVerifiedPool(connectionString.trim(), caCertificate);
     await pool.query("SELECT 1");
+    verificationStage = "migrations";
     await storeDatabase.initializeStoreSchema(pool);
   } catch (error) {
     if (error.statusCode === 400 || error.statusCode === 409) {
       return res.status(error.statusCode).json({ message: error.message });
     }
+    console.error("Admin database verification failed", {
+      stage: verificationStage,
+      code: typeof error?.code === "string" ? error.code : "unknown",
+      message: redactDatabaseConnectionDetails(
+        error?.message,
+        connectionString.trim(),
+        parsedUrl,
+      ),
+    });
     return res.status(400).json({
       message: "Could not verify or provision this database. Check the URL, CA certificate, and database permissions.",
     });
@@ -250,4 +295,27 @@ const saveAdminDatabaseConfig = asyncHandler(async (req, res) => {
   });
 });
 
-module.exports = { getAdminDatabaseConfig, saveAdminDatabaseConfig };
+const deleteAdminDatabaseConfig = asyncHandler(async (req, res) => {
+  if (req.user?.role?.toLowerCase() !== "superadmin") {
+    return res.status(403).json({ message: "Superadmin access only" });
+  }
+  const adminId = getAdminId(req);
+  await ensureAdminDatabaseConfigTable();
+  const result = await database.query(
+    `DELETE FROM smartstock_admin_database_configs
+     WHERE admin_id = $1
+     RETURNING admin_id`,
+    [adminId],
+  );
+  if (!result.rowCount) {
+    return res.status(404).json({ message: "Administrator database profile not found." });
+  }
+  await storeDatabase.invalidateAdminPools(adminId);
+  return res.json({ success: true, adminId, configured: false });
+});
+
+module.exports = {
+  getAdminDatabaseConfig,
+  saveAdminDatabaseConfig,
+  deleteAdminDatabaseConfig,
+};

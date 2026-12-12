@@ -3,6 +3,7 @@
 const defaultDatabase = require("../sqlite");
 const defaultDatabaseConfig = require("../config/db");
 const { ensureStaffAccessTable } = require("../services/staffAccessService");
+const storeDatabase = require("../services/storeDatabase");
 
 async function syncStaffAccounts({
   database = defaultDatabase,
@@ -31,6 +32,7 @@ async function syncStaffAccounts({
   let successful = true;
   for (const staff of pending) {
     let client;
+    let controlTransactionCommitted = false;
     try {
       client = await getPool().connect();
       await client.query("BEGIN");
@@ -108,15 +110,60 @@ async function syncStaffAccounts({
       }
 
       await client.query("COMMIT");
+      controlTransactionCommitted = true;
+      client.release();
+      client = null;
       database.run(
         `UPDATE local_users
-         SET postgresId = ?, syncStatus = 'synced', updatedAt = CURRENT_TIMESTAMP
+         SET postgresId = ?, syncStatus = ?, updatedAt = CURRENT_TIMESTAMP
          WHERE id = ? AND adminId = ? AND storeId = ?`,
-        [postgresId, staff.id, String(staff.adminId), String(staff.storeId)]
+        [
+          postgresId,
+          staff.staffRole === "store_manager" ? "pending" : "synced",
+          staff.id,
+          String(staff.adminId),
+          String(staff.storeId),
+        ],
       );
+
+      if (staff.staffRole === "store_manager") {
+        const storePool = await storeDatabase.getStorePool(staff.adminId, staff.storeId);
+        if (!storePool) {
+          throw Object.assign(
+            new Error("The administrator's PostgreSQL database is not configured."),
+            { code: "STORE_DATABASE_NOT_CONFIGURED" },
+          );
+        }
+        await storePool.query(
+          `INSERT INTO smartstock_staff_accounts
+             (admin_id, store_id, email, name, password_hash, permissions)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+           ON CONFLICT (admin_id, store_id, email) DO UPDATE SET
+             name = EXCLUDED.name,
+             password_hash = EXCLUDED.password_hash,
+             permissions = EXCLUDED.permissions,
+             updated_at = NOW()`,
+          [
+            String(staff.adminId),
+            String(staff.storeId),
+            staff.email.toLowerCase(),
+            staff.name,
+            staff.password,
+            staff.permissions || "[]",
+          ],
+        );
+        database.run(
+          `UPDATE local_users
+           SET syncStatus = 'synced', updatedAt = CURRENT_TIMESTAMP
+           WHERE id = ? AND adminId = ? AND storeId = ?`,
+          [staff.id, String(staff.adminId), String(staff.storeId)],
+        );
+      }
     } catch (error) {
       successful = false;
-      if (client) await client.query("ROLLBACK").catch(() => {});
+      if (client && !controlTransactionCommitted) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
       if (error.code === "23505" || error.code === "STAFF_ACCOUNT_MISSING") {
         database.run(
           `UPDATE local_users SET syncStatus = 'conflict'

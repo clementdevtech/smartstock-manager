@@ -43,6 +43,10 @@ const protect = async (req, res, next) => {
     =============================== */
     const userId = decoded.id || decoded.sub;
     const email = decoded.email || null;
+    const localStaffToken = Boolean(
+      email &&
+      ["employee", "user"].includes(String(decoded.role || "").toLowerCase())
+    );
 
     let user = null;
     let authSource = null;
@@ -50,7 +54,7 @@ const protect = async (req, res, next) => {
     /* ===============================
        4️⃣ POSTGRES LOOKUP (ONLINE)
     =============================== */
-    if (userId) {
+    if (userId && !localStaffToken) {
       try {
         await ensureStaffAccessTable(query);
         const result = await query(

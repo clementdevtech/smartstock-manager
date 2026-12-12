@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   PlusCircle,
   Trash2,
@@ -21,10 +21,7 @@ import {
   normalizeInventoryItem,
 } from "../utils/inventory";
 
-/* =====================================================
-   Dynamic Default Form Based On Business Type
-===================================================== */
-const getDefaultForm = (businessType) => {
+const getDefaultForm = () => {
   return {
     name: "",
     sku: "",
@@ -78,7 +75,7 @@ const Inventory = () => {
 
   const [showModal, setShowModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
-  const [formData, setFormData] = useState(getDefaultForm(businessType));
+  const [formData, setFormData] = useState(getDefaultForm());
 
   const [toast, setToast] = useState(null);
   const [search, setSearch] = useState("");
@@ -91,7 +88,7 @@ const Inventory = () => {
      Reset form when business type changes
   ===================================================== */
   useEffect(() => {
-    setFormData(getDefaultForm(businessType));
+    setFormData(getDefaultForm());
   }, [businessType]);
 
   /* =====================================================
@@ -263,7 +260,7 @@ const handleSubmit = async (e) => {
 
     setShowModal(false);
     setEditingItem(null);
-    setFormData(getDefaultForm(businessType));
+    setFormData(getDefaultForm());
 
     /* OPTIONAL background sync */
     fetchItems();
@@ -381,7 +378,7 @@ const handleCSVImport = async (file) => {
     <button
       onClick={() => {
         setEditingItem(null);
-        setFormData(getDefaultForm(businessType));
+        setFormData(getDefaultForm());
         setShowModal(true);
       }}
       className="flex min-h-11 items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm text-white hover:bg-blue-700 sm:px-4 sm:text-base"
@@ -393,7 +390,10 @@ const handleCSVImport = async (file) => {
 
       {/* Stats */}
       <div className="grid sm:grid-cols-3 gap-4">
-        <Stat label="Total Stock" value={`ksh${stats.totalStock.toFixed(2)}`} />
+        <Stat
+          label="Total Stock"
+          value={stats.totalStock.toLocaleString(undefined, { maximumFractionDigits: 3 })}
+        />
         <Stat label="Stock Value" value={`ksh${stats.totalValue.toFixed(2)}`} />
         <Stat
           label="Estimated Profit"

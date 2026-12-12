@@ -11,7 +11,15 @@ process.env.JWT_SECRET = "cloud-staff-accounts-test-secret";
 delete process.env.DATABASE_URL;
 delete process.env.SMARTSTOCK_DATABASE_URL;
 
-const state = { user: null, access: null, statements: [], postgresAvailable: true };
+const state = {
+  user: null,
+  access: null,
+  admin: null,
+  tenantManager: null,
+  statements: [],
+  tenantStatements: [],
+  postgresAvailable: true,
+};
 const dbConfig = require("../config/db");
 
 dbConfig.dbStatus = () => ({ connected: state.postgresAvailable });
@@ -22,8 +30,18 @@ dbConfig.query = async (text, params = []) => {
   const sql = text.replace(/\s+/g, " ").trim();
   state.statements.push(sql);
 
-  if (sql.startsWith("SELECT u.id::text AS id")) {
-    if (!state.user || !state.access) return { rowCount: 0, rows: [] };
+  if (
+    sql.includes("JOIN smartstock_staff_access sa") &&
+    sql.includes("WHERE LOWER(u.email)")
+  ) {
+    if (
+      !state.user ||
+      !state.access ||
+      state.access.role !== "store_manager" ||
+      state.user.email !== params[0]
+    ) {
+      return { rowCount: 0, rows: [] };
+    }
     return {
       rowCount: 1,
       rows: [{
@@ -31,29 +49,19 @@ dbConfig.query = async (text, params = []) => {
         name: state.user.name,
         email: state.user.email,
         password: state.user.password,
-        storeName: "Example Store",
-        adminId: state.access.adminId,
-        storeId: state.access.storeId,
-        role: state.access.role,
+        store_name: "Example Store",
+        admin_id: state.access.adminId,
+        store_id: state.access.storeId,
         permissions: state.access.permissions,
-        createdAt: new Date().toISOString(),
       }],
     };
   }
 
-  if (sql.startsWith("SELECT u.*")) {
-    if (!state.user || state.user.email !== params[0]) return { rowCount: 0, rows: [] };
+  if (sql.includes("u.role IN ('admin', 'superadmin')")) {
+    if (!state.admin || state.admin.email !== params[0]) return { rowCount: 0, rows: [] };
     return {
       rowCount: 1,
-      rows: [{
-        ...state.user,
-        store_id: null,
-        store_name: "Example Store",
-        staff_role: state.access.role,
-        staff_admin_id: state.access.adminId,
-        staff_store_id: state.access.storeId,
-        staff_permissions: state.access.permissions,
-      }],
+      rows: [state.admin],
     };
   }
 
@@ -152,13 +160,65 @@ dbConfig.getPool = () => ({
 
 const sqlite = require("../sqlite");
 const storeDatabase = require("../services/storeDatabase");
+const originalGetStorePool = storeDatabase.getStorePool;
+const originalIsStoreDatabaseConfigured = storeDatabase.isStoreDatabaseConfigured;
+storeDatabase.isStoreDatabaseConfigured = async () => true;
+const tenantPool = {
+  query: async (text, params = []) => {
+    const sql = text.replace(/\s+/g, " ").trim();
+    state.tenantStatements.push(sql);
+
+    if (sql.startsWith("SELECT name, email, password_hash, permissions")) {
+      if (
+        state.tenantManager?.adminId === params[0] &&
+        state.tenantManager?.storeId === params[1] &&
+        state.tenantManager?.email === params[2]
+      ) {
+        return { rowCount: 1, rows: [{
+          name: state.tenantManager.name,
+          email: state.tenantManager.email,
+          password_hash: state.tenantManager.password,
+          permissions: state.tenantManager.permissions,
+        }] };
+      }
+      return { rowCount: 0, rows: [] };
+    }
+
+    if (sql.startsWith("INSERT INTO smartstock_staff_accounts")) {
+      state.tenantManager = {
+        adminId: params[0],
+        storeId: params[1],
+        email: params[2],
+        name: params[3],
+        password: params[4],
+        permissions: JSON.parse(params[5]),
+      };
+      return { rowCount: 1, rows: [] };
+    }
+
+    if (sql.startsWith("UPDATE smartstock_staff_accounts")) {
+      if (
+        state.tenantManager?.adminId === params[1] &&
+        state.tenantManager?.storeId === params[2] &&
+        state.tenantManager?.email === params[3]
+      ) {
+        state.tenantManager.permissions = JSON.parse(params[0]);
+        return { rowCount: 1, rows: [] };
+      }
+      return { rowCount: 0, rows: [] };
+    }
+
+    return { rowCount: 0, rows: [] };
+  },
+};
+storeDatabase.getStorePool = async () => tenantPool;
 const {
   createUser,
   getUsers,
   resetPassword,
   updateUserPermissions,
 } = require("../controllers/adminController");
-const { loginUser } = require("../controllers/authController");
+const { loginUser, register } = require("../controllers/authController");
 
 function invoke(handler, req) {
   return new Promise((resolve, reject) => {
@@ -183,7 +243,104 @@ const adminRequest = (body = {}) => ({
   body,
 });
 
-test("online staff accounts persist in SQLite, sync to PostgreSQL, and authenticate offline", async () => {
+test("public registration rejects employee and manager self-registration", async () => {
+  const statementsBefore = state.statements.length;
+  const response = await invoke(register, {
+    body: {
+      email: "self-service@example.com",
+      password: "a-strong-password",
+      storeName: "Example Store",
+      Admin: false,
+    },
+  });
+
+  assert.equal(response.statusCode, 403);
+  assert.match(response.body.message, /employees and managers must be created by their administrator/i);
+  assert.equal(state.statements.length, statementsBefore);
+});
+
+test("admin login uses the default PostgreSQL account", async () => {
+  state.admin = {
+    id: "admin-user-1",
+    name: "Example Admin",
+    email: "admin@example.com",
+    password: await bcrypt.hash("admin-password", 4),
+    role: "admin",
+    store_id: "store-a",
+    store_name: "Example Store",
+  };
+
+  const login = await invoke(loginUser, {
+    body: { email: state.admin.email, password: "admin-password" },
+  });
+
+  assert.equal(login.statusCode, 200);
+  assert.equal(login.body.user.role, "admin");
+  assert.equal(login.body.user.id, state.admin.id);
+  assert.ok(state.statements.some((sql) => sql.includes("u.role IN ('admin', 'superadmin')")));
+  state.admin = null;
+});
+
+test("employee login uses its SQLite password instead of a synced control account", async () => {
+  state.user = {
+    id: "employee-control-id",
+    name: "Example Employee",
+    email: "employee@example.com",
+    password: await bcrypt.hash("control-only-password", 4),
+    role: "user",
+  };
+  state.access = {
+    adminId: "admin-a",
+    storeId: "store-a",
+    role: "employee",
+    permissions: ["pos"],
+  };
+  sqlite.run(
+    `INSERT INTO local_users (email, password, role, name, staffRole, storeId, adminId)
+     VALUES (?, ?, 'user', ?, 'employee', ?, ?)`,
+    [
+      state.user.email,
+      await bcrypt.hash("sqlite-password", 4),
+      state.user.name,
+      "store-a",
+      "admin-a",
+    ],
+  );
+
+  const valid = await invoke(loginUser, {
+    body: { email: state.user.email, password: "sqlite-password" },
+  });
+  const controlPassword = await invoke(loginUser, {
+    body: { email: state.user.email, password: "control-only-password" },
+  });
+
+  assert.equal(valid.statusCode, 200);
+  assert.equal(valid.body.user.role, "employee");
+  assert.equal(controlPassword.statusCode, 401);
+  sqlite.run("DELETE FROM local_users WHERE email = ?", [state.user.email]);
+  state.user = null;
+  state.access = null;
+});
+
+test("managers authenticate against their admin PostgreSQL and migrate legacy accounts", async () => {
+  const configuredCheck = storeDatabase.isStoreDatabaseConfigured;
+  storeDatabase.isStoreDatabaseConfigured = async () => false;
+  try {
+    const managerWithoutDatabase = await invoke(createUser, adminRequest({
+      name: "Unconfigured Manager",
+      email: "unconfigured-manager@example.com",
+      password: "a-strong-initial-password",
+      role: "store_manager",
+    }));
+    assert.equal(managerWithoutDatabase.statusCode, 409);
+    assert.equal(
+      sqlite.get("SELECT id FROM local_users WHERE email = ?", ["unconfigured-manager@example.com"]),
+      undefined,
+    );
+  } finally {
+    storeDatabase.isStoreDatabaseConfigured = configuredCheck;
+  }
+
   const originalNodeEnvForCreation = process.env.NODE_ENV;
   const originalConfiguredStatus = storeDatabase.isStoreDatabaseConfigured;
   process.env.NODE_ENV = "production";
@@ -229,6 +386,14 @@ test("online staff accounts persist in SQLite, sync to PostgreSQL, and authentic
     permissions: ["sales", "customers"],
   });
   assert.ok(state.statements.includes("COMMIT"));
+  assert.deepEqual(state.tenantManager, {
+    adminId: "admin-a",
+    storeId: "store-a",
+    email: "morgan@example.com",
+    name: "Morgan Staff",
+    password: state.user.password,
+    permissions: ["sales", "customers"],
+  });
 
   const originalNodeEnv = process.env.NODE_ENV;
   const originalGetStorePool = storeDatabase.getStorePool;
@@ -251,6 +416,8 @@ test("online staff accounts persist in SQLite, sync to PostgreSQL, and authentic
     else process.env.NODE_ENV = originalNodeEnv;
   }
 
+  state.tenantManager = null;
+  const originalPasswordHash = state.user.password;
   const login = await invoke(loginUser, {
     body: { email: "morgan@example.com", password: "a-strong-initial-password" },
   });
@@ -260,13 +427,15 @@ test("online staff accounts persist in SQLite, sync to PostgreSQL, and authentic
   assert.equal(login.body.user.storeId, "store-a");
   assert.equal(login.body.user.storeName, "Example Store");
   assert.deepEqual(login.body.user.permissions, ["sales", "customers"]);
+  assert.equal(state.tenantManager.password, originalPasswordHash);
+  assert.ok(state.tenantStatements.some((sql) => sql.startsWith("INSERT INTO smartstock_staff_accounts")));
 
   state.postgresAvailable = false;
   const offlineLogin = await invoke(loginUser, {
     body: { email: "morgan@example.com", password: "a-strong-initial-password" },
   });
-  assert.equal(offlineLogin.statusCode, 200);
-  assert.equal(offlineLogin.body.user.role, "store_manager");
+  assert.equal(offlineLogin.statusCode, 503);
+  assert.match(offlineLogin.body.message, /administrator's PostgreSQL database/i);
   state.postgresAvailable = true;
 
   const listed = await invoke(getUsers, adminRequest());
@@ -291,9 +460,15 @@ test("online staff accounts persist in SQLite, sync to PostgreSQL, and authentic
   }));
   assert.equal(reset.body.success, true);
   assert.equal(await bcrypt.compare("another-strong-password", state.user.password), true);
+  assert.equal(
+    await bcrypt.compare("another-strong-password", state.tenantManager.password),
+    true,
+  );
 });
 
 test.after(() => {
+  storeDatabase.getStorePool = originalGetStorePool;
+  storeDatabase.isStoreDatabaseConfigured = originalIsStoreDatabaseConfigured;
   sqlite.raw.close();
   fs.rmSync(appData, { recursive: true, force: true });
 });

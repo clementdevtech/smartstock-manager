@@ -9,6 +9,7 @@ const db = require("../config/db");
 const appData = fs.mkdtempSync(path.join(os.tmpdir(), "smartstock-auth-middleware-"));
 process.env.SMARTSTOCK_APP_DATA = appData;
 process.env.JWT_SECRET = "auth-middleware-test-secret";
+const sqlite = require("../sqlite");
 
 test("authenticated admin without a store is assigned one before request handlers run", async () => {
   const originalQuery = db.query;
@@ -73,7 +74,83 @@ test("authenticated admin without a store is assigned one before request handler
   }
 });
 
+test("employee authentication resolves the local identity before colliding PostgreSQL ids", async () => {
+  const originalQuery = db.query;
+  const calls = [];
+  db.query = async (sql) => {
+    calls.push(sql);
+    if (sql.includes("CREATE TABLE IF NOT EXISTS smartstock_staff_access") ||
+        sql.includes("CREATE INDEX IF NOT EXISTS idx_smartstock_staff_access_tenant")) {
+      return { rows: [] };
+    }
+    if (sql.includes("FROM users u") && sql.includes("smartstock_staff_access")) {
+      return {
+        rows: [{
+          id: "1",
+          name: "QA Administrator",
+          email: "qa-admin@example.test",
+          role: "admin",
+          storeId: "1",
+          adminId: null,
+          permissions: [],
+        }],
+      };
+    }
+    throw new Error(`Unexpected query: ${sql}`);
+  };
+  sqlite.run(
+    `INSERT INTO local_users
+       (id, email, password, name, staffRole, permissions, storeId, adminId)
+     VALUES (1, ?, 'unused-hash', 'QA Employee', 'employee', ?, 'store-1', 'admin-1')`,
+    ["qa-employee@example.test", JSON.stringify(["dashboard"])],
+  );
+
+  const middlewarePath = require.resolve("../middleware/authMiddleware");
+  delete require.cache[middlewarePath];
+  const { protect } = require("../middleware/authMiddleware");
+  const req = {
+    baseUrl: "/api/auth",
+    path: "/me",
+    method: "GET",
+    headers: {
+      authorization: `Bearer ${jwt.sign({
+        id: 1,
+        email: "qa-employee@example.test",
+        role: "employee",
+        adminId: "admin-1",
+        storeId: "store-1",
+      }, process.env.JWT_SECRET)}`,
+    },
+  };
+  let responseStatus = null;
+  const res = {
+    status(code) {
+      responseStatus = code;
+      return this;
+    },
+    json() {},
+  };
+  let nextCalled = false;
+
+  try {
+    await protect(req, res, () => {
+      nextCalled = true;
+    });
+
+    assert.equal(responseStatus, null);
+    assert.equal(nextCalled, true);
+    assert.equal(req.user.role, "employee");
+    assert.equal(req.user.authSource, "sqlite");
+    assert.equal(req.user.email, "qa-employee@example.test");
+    assert.equal(calls.some((sql) => sql.includes("FROM users u")), false);
+  } finally {
+    sqlite.run("DELETE FROM local_users WHERE email = ?", ["qa-employee@example.test"]);
+    db.query = originalQuery;
+    delete require.cache[middlewarePath];
+  }
+});
+
 test.after(() => {
-  require("../sqlite").raw.close();
+  sqlite.raw.close();
   fs.rmSync(appData, { recursive: true, force: true });
 });

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useContext } from "react";
+import { useState, useEffect, useContext } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Eye, EyeOff, Check, X } from "lucide-react";
@@ -14,7 +14,6 @@ import {
   sendVerificationEmail,
   verifyEmailCode,
   validateProductKey,
-  assignProductKeyToEmail,
   uploadLogo,
   register as registerApi,
   checkEmailExists,
@@ -62,9 +61,6 @@ export default function Register() {
   // Product key state
   const [productKey, setProductKey] = useState("");
   const [productKeyStatus, setProductKeyStatus] = useState(null); // null | 'checking' | 'valid' | 'invalid'
-  //const productKeyRef = useRef(null);
-  const productKeyRef = useRef("");
-
 
   // Email (controlled) + existence check
   const [emailInput, setEmailInput] = useState("");
@@ -218,19 +214,6 @@ const onProductKeyChange = async (e) => {
 
       setVerificationSuccess(true);
 
-      /*// Assign product key if present
-      if (productKeyStatus === "valid" && productKey) {
-        try {
-          await assignProductKeyToEmail({
-            email,
-            productKey, // send formatted (backend should normalize)
-          });
-        } catch {
-          // Non-fatal: continue registration flow even if assignment fails
-          console.error("Assign key failed");
-        }
-      }*/
-
       setStep(3);
     } catch {
       alert("Verification failed.");
@@ -264,9 +247,20 @@ const onProductKeyChange = async (e) => {
 
       const res = await registerApi(finalPayload);
 
-      // login via context and redirect
-     alert("Registration successful! Please login.");
-       setSuccess(true);
+      if (res.token && res.user) {
+        localStorage.setItem("token", res.token);
+        loginUser(res.user);
+        navigate(
+          res.user.role?.toLowerCase() === "superadmin"
+            ? "/super-admin"
+            : "/dashboard",
+          { replace: true },
+        );
+        return;
+      }
+
+      alert("Registration successful! Please login.");
+      setSuccess(true);
       } catch (err) {
          alert(getAuthErrorMessage(err, "register"));
       } finally {
@@ -659,8 +653,8 @@ const onProductKeyChange = async (e) => {
         <div className="grid min-w-0 grid-cols-1 gap-4 rounded-2xl border border-gray-200 bg-white p-3 shadow-lg dark:border-gray-700 dark:bg-gray-900 sm:gap-6 sm:p-6 md:grid-cols-2">
           
           <div className="hidden md:block p-4">
-            <h2 className="text-3xl font-extrabold text-emerald-700 dark:text-emerald-400 mb-3">Create your SmartStock account</h2>
-            <p className="text-gray-600 dark:text-gray-300">Step {step} of 4 — onboarding made simple.</p>
+            <h2 className="text-3xl font-extrabold text-emerald-700 dark:text-emerald-400 mb-3">Create your administrator account</h2>
+            <p className="text-gray-600 dark:text-gray-300">Employees and managers get accounts from their administrator.</p>
 
             <ol className="mt-6 space-y-3 text-sm">
               <li className={step === 1 ? "text-emerald-500 font-semibold" : "text-gray-600 dark:text-gray-300"}>1. Store Info</li>

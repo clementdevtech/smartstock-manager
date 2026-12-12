@@ -58,15 +58,9 @@ function createAuditActivity(queryFn = query, warn = console.warn) {
 
     res.once("finish", () => {
       const user = req.user;
-      if (
-        !user?.id ||
-        req.path === "/api/activity/heartbeat"
-      ) {
-        return;
-      }
-
+      if (!user?.id) return;
       const route = getRouteTemplate(req);
-      if (!route) return;
+      if (!route || route === "/api/activity/heartbeat") return;
 
       ensureAuditTable()
         .then(() => queryFn(

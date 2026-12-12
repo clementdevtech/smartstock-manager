@@ -244,7 +244,7 @@ export const pageGuides = {
       {
         title: "The scanner in action",
         description:
-          "This is the camera feed and scan counter. Hold a barcode steady inside the frame - recognized items count up here.",
+          "The camera scans continuously. Hold a barcode in frame, and use the zoom control if your camera supports it.",
         selector: "text=Scans:",
       },
       {
@@ -319,7 +319,7 @@ export const pageGuides = {
       {
         title: "The inventory scanner",
         description:
-          "This is the scanner panel. Switch on Warehouse Mode for multi-camera counting, or scan a single barcode to capture its SKU into the form.",
+          "Switch on Warehouse Mode for multi-camera counting, or scan a single barcode to fill its SKU. Use zoom if your camera supports it.",
         selector: "text=Scanner Mode",
       },
       {

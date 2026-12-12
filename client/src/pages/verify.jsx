@@ -1,5 +1,9 @@
 import { useState, useEffect } from "react";
-import { verifyEmailCode, resendCode } from "../services/auth";
+import {
+  resendCode,
+  sendVerificationEmail,
+  verifyEmailCode,
+} from "../services/auth";
 import { useNavigate } from "react-router-dom";
 import AuthExperienceShell from "../components/AuthExperienceShell";
 
@@ -19,6 +23,23 @@ export default function VerifyCodePage() {
     const interval = setInterval(() => setResendTimer((t) => t - 1), 1000);
     return () => clearInterval(interval);
   }, [codeSent, resendTimer]);
+
+  const handleSendCode = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    setMessage("");
+
+    try {
+      await sendVerificationEmail(email);
+      setCodeSent(true);
+      setResendTimer(30);
+      setMessage("Verification code sent.");
+    } catch (err) {
+      setMessage(err.response?.data?.message || "Failed to send verification code.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleVerify = async (e) => {
     e.preventDefault();
@@ -50,7 +71,7 @@ export default function VerifyCodePage() {
     try {
       await resendCode(email);
       setMessage("Code resent successfully!");
-    } catch (err) {
+    } catch {
       setMessage("Failed to resend code.");
     }
   };
@@ -61,49 +82,63 @@ export default function VerifyCodePage() {
         <h2 className="mb-2 text-2xl font-bold">Verify code</h2>
         <p className="mb-6 text-sm text-slate-500">Enter the code sent to your email to continue.</p>
 
-        <form onSubmit={handleVerify}>
-          <label className="block mb-1 font-medium">Email</label>
-          <input
-            className="mb-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 dark:border-slate-700 dark:bg-slate-950"
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-            disabled={codeSent}
-          />
-
-          <label className="block mb-1 font-medium">Verification Code</label>
-          <input
-            className="mb-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 dark:border-slate-700 dark:bg-slate-950"
-            type="text"
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            required
-          />
-
-          <button
-            disabled={loading}
-            className="w-full rounded-xl bg-emerald-600 py-3 font-semibold text-white transition hover:bg-emerald-700"
-          >
-            {loading ? "Verifying..." : "Verify Code"}
-          </button>
-        </form>
-
-        {/* Resend Button */}
-        {codeSent && (
-          <div className="mt-4 text-center">
+        {!codeSent ? (
+          <form onSubmit={handleSendCode}>
+            <label className="block mb-1 font-medium">Email</label>
+            <input
+              className="mb-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 dark:border-slate-700 dark:bg-slate-950"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
             <button
-              onClick={handleResend}
-              disabled={resendTimer > 0}
-              className={`px-4 py-2 rounded text-white ${
-                resendTimer > 0
-                  ? "bg-slate-400"
-                  : "bg-emerald-600 hover:bg-emerald-700"
-              }`}
+              disabled={loading}
+              className="w-full rounded-xl bg-emerald-600 py-3 font-semibold text-white transition hover:bg-emerald-700"
             >
-              {resendTimer > 0 ? `Resend in ${resendTimer}s` : "Resend Code"}
+              {loading ? "Sending..." : "Send Verification Code"}
             </button>
-          </div>
+          </form>
+        ) : (
+          <>
+            <form onSubmit={handleVerify}>
+              <label className="block mb-1 font-medium">Email</label>
+              <input
+                className="mb-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 dark:border-slate-700 dark:bg-slate-950"
+                type="email"
+                value={email}
+                disabled
+              />
+              <label className="block mb-1 font-medium">Verification Code</label>
+              <input
+                className="mb-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-3 dark:border-slate-700 dark:bg-slate-950"
+                type="text"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                required
+              />
+              <button
+                disabled={loading}
+                className="w-full rounded-xl bg-emerald-600 py-3 font-semibold text-white transition hover:bg-emerald-700"
+              >
+                {loading ? "Verifying..." : "Verify Code"}
+              </button>
+            </form>
+            <div className="mt-4 text-center">
+              <button
+                type="button"
+                onClick={handleResend}
+                disabled={resendTimer > 0 || loading}
+                className={`px-4 py-2 rounded text-white ${
+                  resendTimer > 0
+                    ? "bg-slate-400"
+                    : "bg-emerald-600 hover:bg-emerald-700"
+                }`}
+              >
+                {resendTimer > 0 ? `Resend in ${resendTimer}s` : "Resend Code"}
+              </button>
+            </div>
+          </>
         )}
 
         {message && <p className="text-center mt-4">{message}</p>}

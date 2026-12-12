@@ -15,6 +15,13 @@ const originalCreatePool = storeDatabase.createVerifiedPool;
 const originalInitializeSchema = storeDatabase.initializeStoreSchema;
 const originalInvalidatePools = storeDatabase.invalidateAdminPools;
 const originalEncryptionKey = process.env.SMARTSTOCK_SECRET_ENCRYPTION_KEY;
+const testCaCertificate = rootCertificates.find((certificate) => {
+  const parsed = new crypto.X509Certificate(certificate);
+  const now = Date.now();
+  return parsed.ca &&
+    Date.parse(parsed.validFrom) <= now &&
+    Date.parse(parsed.validTo) >= now;
+});
 
 function loadController() {
   delete require.cache[controllerPath];
@@ -86,7 +93,7 @@ test("admin database status is scoped to the authenticated admin and returns no 
 test("admin database save verifies, migrates, encrypts URL and CA, and invalidates that admin's pools", async () => {
   const statements = [];
   const connectionString = "postgresql://tenant-user:tenant-password@db.example.test:5432/tenantdb";
-  const caCertificate = rootCertificates[0];
+  const caCertificate = testCaCertificate;
   const key = crypto.randomBytes(32).toString("base64");
   let verifiedConnection;
   let invalidatedAdmin;
@@ -129,7 +136,7 @@ test("admin database save verifies, migrates, encrypts URL and CA, and invalidat
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.success, true);
     assert.equal(res.body.configured, true);
-    assert.equal(res.body.schemaVersion, "004_inventory_options_and_preferences");
+    assert.equal(res.body.schemaVersion, "005_manager_authentication");
     assert.deepEqual(verifiedConnection, {
       url: connectionString,
       ca: `${caCertificate.trim()}\n`,
@@ -159,10 +166,50 @@ test("admin database save verifies, migrates, encrypts URL and CA, and invalidat
   }
 });
 
+test("admin database verification logs a safe diagnostic without connection details", async () => {
+  const originalConsoleError = console.error;
+  const connectionString = "postgresql://tenant-user:tenant-password@db.example.test:5432/tenantdb";
+  let diagnostic;
+  database.query = async () => ({ rows: [] });
+  storeDatabase.createVerifiedPool = async () => {
+    throw Object.assign(new Error(`connection failed for ${connectionString}`), {
+      code: "28P01",
+    });
+  };
+  console.error = (...args) => {
+    diagnostic = args;
+  };
+  const controller = loadController();
+
+  try {
+    const response = await invoke(controller.saveAdminDatabaseConfig, {
+      user: { id: "admin-1", role: "admin" },
+      body: { connectionString },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.match(response.body.message, /Could not verify or provision this database/);
+    assert.deepEqual(diagnostic, [
+      "Admin database verification failed",
+      {
+        stage: "connection",
+        code: "28P01",
+        message: "connection failed for [redacted]",
+      },
+    ]);
+    assert.doesNotMatch(JSON.stringify(diagnostic), /tenant-password|tenant-user|db\.example\.test|tenantdb/i);
+  } finally {
+    database.query = originalQuery;
+    storeDatabase.createVerifiedPool = originalCreatePool;
+    console.error = originalConsoleError;
+    delete require.cache[controllerPath];
+  }
+});
+
 test("admin database credential rotation preserves the previously saved CA when omitted", async () => {
   const key = crypto.randomBytes(32).toString("base64");
   const connectionString = "postgresql://tenant-user:tenant-password@db.example.test:5432/tenantdb";
-  const caCertificate = rootCertificates[0];
+  const caCertificate = testCaCertificate;
   process.env.SMARTSTOCK_SECRET_ENCRYPTION_KEY = key;
   const stored = encryptSecret(JSON.stringify({ connectionString, caCertificate }));
   let verifiedCa;
@@ -340,6 +387,46 @@ test("admin database URL changes require an explicit data migration", async () =
     storeDatabase.createVerifiedPool = originalCreatePool;
     if (originalEncryptionKey === undefined) delete process.env.SMARTSTOCK_SECRET_ENCRYPTION_KEY;
     else process.env.SMARTSTOCK_SECRET_ENCRYPTION_KEY = originalEncryptionKey;
+    delete require.cache[controllerPath];
+  }
+});
+
+test("superadmin can remove an admin-wide database profile without returning credentials", async () => {
+  const statements = [];
+  let invalidatedAdmin;
+  database.query = async (sql, params = []) => {
+    statements.push({ sql, params });
+    if (sql.includes("DELETE FROM smartstock_admin_database_configs")) {
+      return { rowCount: 1, rows: [{ admin_id: params[0] }] };
+    }
+    return { rows: [] };
+  };
+  storeDatabase.invalidateAdminPools = async (adminId) => {
+    invalidatedAdmin = adminId;
+  };
+  const controller = loadController();
+
+  try {
+    const response = await invoke(controller.deleteAdminDatabaseConfig, {
+      user: { id: "super-1", role: "superadmin" },
+      params: { adminId: "admin-1" },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.body, {
+      success: true,
+      adminId: "admin-1",
+      configured: false,
+    });
+    assert.equal(invalidatedAdmin, "admin-1");
+    assert.ok(statements.some(({ sql, params }) =>
+      sql.includes("DELETE FROM smartstock_admin_database_configs") &&
+      params[0] === "admin-1"
+    ));
+    assert.doesNotMatch(JSON.stringify(response.body), /connection|password|ciphertext/i);
+  } finally {
+    database.query = originalQuery;
+    storeDatabase.invalidateAdminPools = originalInvalidatePools;
     delete require.cache[controllerPath];
   }
 });

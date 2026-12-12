@@ -1,4 +1,4 @@
-import { useContext } from "react";
+import { useContext, useState } from "react";
 import { ArrowUpRight, BarChart3, Package, ShoppingCart } from "lucide-react";
 import { Link } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
@@ -32,6 +32,7 @@ const quickActions = [
 
 export default function Dashboard() {
   const { user } = useContext(AuthContext);
+  const [targetProgressRefreshKey, setTargetProgressRefreshKey] = useState(0);
   const role = user?.role?.toLowerCase();
   const permissions = new Set(Array.isArray(user?.permissions) ? user.permissions : []);
   const isAdmin = role === "admin";
@@ -110,13 +111,22 @@ export default function Dashboard() {
         </div>
       </section>
 
-      <section aria-label="Store activity" className="grid gap-5 xl:grid-cols-2">
+      <section
+        aria-label="Store activity"
+        className={isAdmin ? "grid gap-5 xl:grid-cols-2" : "grid gap-5"}
+      >
         <LowStockPanel />
-        <SalesTargetPanel />
+        {isAdmin && (
+          <SalesTargetPanel
+            onTargetGenerated={() =>
+              setTargetProgressRefreshKey((key) => key + 1)
+            }
+          />
+        )}
       </section>
 
       <section aria-label="Sales target progress">
-        <TargetProgressPanel />
+        <TargetProgressPanel refreshKey={targetProgressRefreshKey} />
       </section>
 
       {canAccess("activity") && <ActivityFeed limit={8} />}

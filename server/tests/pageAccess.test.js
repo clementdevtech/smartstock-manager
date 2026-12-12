@@ -50,6 +50,25 @@ test("existing local users without explicit permissions retain point-of-sale acc
   assert.equal(access.nextCalled, true);
 });
 
+test("staff with store-page access can read business type but cannot change settings", () => {
+  const readBusinessType = checkAccess({
+    baseUrl: "/api/settings",
+    path: "/business-type",
+    method: "GET",
+    user: { role: "employee", permissions: ["pos"] },
+  });
+  const updateBusinessType = checkAccess({
+    baseUrl: "/api/settings",
+    path: "/business-type",
+    method: "PUT",
+    user: { role: "employee", permissions: ["pos"] },
+  });
+
+  assert.equal(readBusinessType.nextCalled, true);
+  assert.equal(updateBusinessType.nextCalled, false);
+  assert.equal(updateBusinessType.res.statusCode, 403);
+});
+
 test("staff without a mapped page permission cannot access unclassified APIs", () => {
   const denied = checkAccess({
     baseUrl: "/api/admin",
@@ -63,10 +82,17 @@ test("staff without a mapped page permission cannot access unclassified APIs", (
     method: "GET",
     user: { role: "employee", permissions: ["pos"] },
   });
+  const storeSetupRoute = checkAccess({
+    baseUrl: "/api/auth",
+    path: "/store-setup",
+    method: "GET",
+    user: { role: "employee", permissions: ["pos"] },
+  });
 
   assert.equal(denied.nextCalled, false);
   assert.equal(denied.res.statusCode, 403);
   assert.equal(accountRoute.nextCalled, true);
+  assert.equal(storeSetupRoute.nextCalled, true);
 });
 
 test("superadmins reach super-admin route guards but not store workspace APIs", () => {

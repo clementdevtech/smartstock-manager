@@ -50,7 +50,7 @@ export default function AdminDatabaseSetupCard({ onConfigured }) {
     >
       <div>
         <h2 className="section-title" id="admin-store-database-title">
-          Store database setup
+          Secure SmartStock setup
         </h2>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
           Configure the PostgreSQL database for this admin account and store.
@@ -58,9 +58,10 @@ export default function AdminDatabaseSetupCard({ onConfigured }) {
           activating it.
         </p>
         <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-          The connection and optional public CA are encrypted on the server and
-          never shared with managers or employees. Give each staff member their
-          own account and permissions.
+          The connection URL and CA certificate contents are encrypted in the
+          shared control database. Linked employees and managers use this saved
+          setup after signing in; database credentials are never copied to their
+          devices. Give each staff member their own account and permissions.
         </p>
       </div>
 

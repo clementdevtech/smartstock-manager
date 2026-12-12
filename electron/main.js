@@ -195,10 +195,20 @@ function getStoredDatabaseUrl(config) {
     || null;
 }
 
+function getBundledPostgresCa() {
+  const caPath = path.resolve(__dirname, "../prod-ca-2021.crt");
+  try {
+    return fs.readFileSync(caPath, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw new Error("The bundled PostgreSQL CA certificate cannot be read.");
+  }
+}
+
 function getDatabaseMode(config) {
   if (config.SMARTSTOCK_DATABASE_MODE === "sqlite") return "sqlite";
   if (config.SMARTSTOCK_DATABASE_MODE === "postgres") return "postgres";
-  return "postgres";
+  return getStoredDatabaseUrl(config) ? "postgres" : "sqlite";
 }
 
 function getSetupOptions(config) {
@@ -218,16 +228,13 @@ function getSetupOptions(config) {
   } else if (databaseMode === "postgres") {
     databaseError = "PostgreSQL is selected, but no connection URL is available.";
   }
-  if (databaseMode !== "postgres") {
-    databaseError = "PostgreSQL is required for administrator sign-in. Configure it to continue.";
-  }
-
   return {
     hasExistingDatabase,
     hasExistingPostgresCa: Boolean(
       config.SMARTSTOCK_PGSSL_CA ||
       process.env.SMARTSTOCK_PGSSL_CA ||
-      process.env.PGSSL_CA
+      process.env.PGSSL_CA ||
+      getBundledPostgresCa()
     ),
     databaseMode,
     databaseError,
@@ -318,6 +325,8 @@ function getBackendEnvironment(secureConfig) {
     PORT: String(BACKEND_PORT),
     APP_DATA: process.env.SMARTSTOCK_APP_DATA || process.env.APP_DATA || app.getPath("userData"),
     ELECTRON_RUN: "true",
+    SMARTSTOCK_DEV_MODE: isDev ? "true" : "false",
+    SMARTSTOCK_DATABASE_MODE: databaseMode,
     SMARTSTOCK_JWT_SECRET: jwtSecret,
     JWT_SECRET: jwtSecret,
     SMARTSTOCK_DATABASE_URL: databaseUrl || undefined,
@@ -552,44 +561,6 @@ function waitForHealth(timeout = 60000) {
   });
 }
 
-function getBackendHealth() {
-  return new Promise((resolve, reject) => {
-    const request = http.get(HEALTH_URL, (response) => {
-      let body = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk) => {
-        body += chunk;
-      });
-      response.on("end", () => {
-        try {
-          resolve(JSON.parse(body));
-        } catch {
-          reject(new Error("Backend health response was invalid."));
-        }
-      });
-    });
-    request.setTimeout(2000, () => request.destroy(new Error("Health request timed out.")));
-    request.on("error", reject);
-  });
-}
-
-async function waitForDatabaseState(timeout = 15000) {
-  const start = Date.now();
-  let health;
-  while (Date.now() - start < timeout) {
-    try {
-      health = await getBackendHealth();
-      if (!health.postgres?.configured || health.postgres.state !== "connecting") {
-        return health;
-      }
-    } catch {
-      // The backend health endpoint may briefly be unavailable during startup.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 300));
-  }
-  return health || getBackendHealth();
-}
-
 /* ======================================================
    🚀 START BACKEND
 ====================================================== */
@@ -606,7 +577,15 @@ async function startBackend() {
 
   sendSplash({ status: "Starting backend…", progress: 30 });
 
-  const secureConfig = secureStore.getAll();
+  let secureConfig = secureStore.getAll();
+  let jwtSecret = secureConfig.SMARTSTOCK_JWT_SECRET
+    || process.env.SMARTSTOCK_JWT_SECRET
+    || process.env.JWT_SECRET;
+  if (!jwtSecret || !String(jwtSecret).trim()) {
+    jwtSecret = crypto.randomBytes(48).toString("base64url");
+    secureStore.save("SMARTSTOCK_JWT_SECRET", jwtSecret);
+    secureConfig = { ...secureConfig, SMARTSTOCK_JWT_SECRET: jwtSecret };
+  }
   const backendEnv = getBackendEnvironment(secureConfig);
 
   delete backendEnv.ELECTRON_RUN_AS_NODE;
@@ -629,46 +608,6 @@ async function startBackend() {
   });
 
   await waitForHealth(60000);
-  const health = await waitForDatabaseState();
-  if (health?.postgres?.configured && !health.postgres.connected) {
-    const answer = await dialog.showMessageBox({
-      type: "warning",
-      title: "PostgreSQL is unavailable",
-      message: "SmartStock could not connect to the configured PostgreSQL database.",
-      detail: "Administrator sign-in requires PostgreSQL. You can continue for employee access using local SQLite, configure the connection and restart, or quit SmartStock.",
-      buttons: [
-        "Continue with employee SQLite",
-        "Configure connection and restart",
-        "Quit SmartStock",
-      ],
-      defaultId: 0,
-      cancelId: 2,
-      noLink: true,
-    });
-    if (answer.response === 1) {
-      const currentConfig = secureStore.getAll();
-      const setupOptions = getSetupOptions(currentConfig);
-      setupOptions.databaseMode = "postgres";
-      setupOptions.hasExistingDatabase = false;
-      setupOptions.databaseError =
-        "The configured PostgreSQL connection is unavailable. Enter corrected settings or choose offline SQLite.";
-      const saved = await openSecureSetup(setupOptions);
-      if (saved) {
-        await dialog.showMessageBox({
-          type: "info",
-          title: "Settings saved",
-          message: "Restart SmartStock to apply the updated database settings.",
-          buttons: ["OK"],
-        });
-      }
-      app.quit();
-      return false;
-    }
-    if (answer.response !== 0) {
-      app.quit();
-      return false;
-    }
-  }
 
   log.info("✅ Backend ready");
   sendSplash({ status: "Backend ready", progress: 70 });
@@ -699,11 +638,11 @@ app.whenReady().then(async () => {
     || process.env.SMARTSTOCK_JWT_SECRET
     || process.env.JWT_SECRET;
   const setupOptions = getSetupOptions(initialConfig);
-  if (
-    !existingJwtSecret ||
-    setupOptions.databaseError ||
-    setupOptions.databaseMode !== "postgres"
-  ) {
+  if (!existingJwtSecret) {
+    const jwtSecret = crypto.randomBytes(48).toString("base64url");
+    secureStore.save("SMARTSTOCK_JWT_SECRET", jwtSecret);
+  }
+  if (setupOptions.databaseError) {
     log.info("Secure setup is required");
     const saved = await openSecureSetup(setupOptions);
     if (!saved) {
@@ -775,6 +714,7 @@ ipcMain.handle("secure-setup:save", (event, settings) => {
     ? existingConfig.SMARTSTOCK_PGSSL_CA
       || process.env.SMARTSTOCK_PGSSL_CA
       || process.env.PGSSL_CA
+      || getBundledPostgresCa()
     : null;
   const caCertificate = settings.databaseCa
     ? validatePostgresCaCertificate(settings.databaseCa)
@@ -815,6 +755,34 @@ ipcMain.handle("set-splash-enabled", (_event, enabled) => {
   }
   appStore.set("splashEnabled", enabled);
   return { enabled };
+});
+
+function getAdminDeviceSetupKey(adminId) {
+  if (
+    typeof adminId !== "string" ||
+    !adminId.trim() ||
+    adminId.length > 200
+  ) {
+    throw new TypeError("Invalid administrator identity.");
+  }
+  return `initializedAdminDevices.${encodeURIComponent(adminId)}`;
+}
+
+function assertMainWindowSender(event) {
+  if (!mainWindow || event.sender !== mainWindow.webContents) {
+    throw new Error("Device setup is unavailable.");
+  }
+}
+
+ipcMain.handle("device-setup:has", (event, adminId) => {
+  assertMainWindowSender(event);
+  return appStore.get(getAdminDeviceSetupKey(adminId), false) === true;
+});
+
+ipcMain.handle("device-setup:complete", (event, adminId) => {
+  assertMainWindowSender(event);
+  appStore.set(getAdminDeviceSetupKey(adminId), true);
+  return { complete: true };
 });
 
 ipcMain.handle("open-payment-url", async (_event, target) => {

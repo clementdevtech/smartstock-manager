@@ -36,6 +36,17 @@ test.before(async () => {
      VALUES (?, ?, 'user', ?)`,
     ["cashier@example.com", password, "Test Store"]
   );
+  db.run(
+    `INSERT INTO local_users (email, password, role, name, staffRole, storeId, adminId)
+     VALUES (?, ?, 'user', ?, 'store_manager', ?, ?)`,
+    [
+      "manager@example.com",
+      password,
+      "Store Manager",
+      "store-1",
+      "admin-1",
+    ],
+  );
 });
 
 test("local user can log in when PostgreSQL is unavailable", async () => {
@@ -73,7 +84,19 @@ test("admin login is unavailable without PostgreSQL when no local employee exist
   );
 
   assert.equal(res.statusCode, 503);
-  assert.match(res.body.message, /PostgreSQL is not connected/i);
+  assert.match(res.body.message, /PostgreSQL authentication is unavailable/i);
+});
+
+test("manager credentials cached in SQLite cannot authenticate without the admin PostgreSQL", async () => {
+  const res = createResponse();
+
+  await loginUser(
+    { body: { email: "manager@example.com", password: "correct-password" } },
+    res
+  );
+
+  assert.equal(res.statusCode, 503);
+  assert.match(res.body.message, /manager sign-in requires.*PostgreSQL/i);
 });
 
 test.after(() => {

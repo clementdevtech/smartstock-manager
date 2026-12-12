@@ -21,6 +21,7 @@ function makeBuild() {
   write("assets/index.css");
   write("assets/lazy.js");
   write("logo.png");
+  write("download/index.html");
   write(".vite/manifest.json", JSON.stringify({
     "index.html": {
       file: "assets/index.js",

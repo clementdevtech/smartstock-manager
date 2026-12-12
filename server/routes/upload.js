@@ -4,8 +4,8 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 
-const { CloudinaryStorage } = require("multer-storage-cloudinary");
 const cloudinary = require("../config/cloudinary");
+const createCloudinaryMulterStorage = require("../utils/cloudinaryMulterStorage");
 const db = require("../sqlite");
 const { query } = require("../config/db");
 const { protect } = require("../middleware/authMiddleware");
@@ -13,14 +13,7 @@ const { protect } = require("../middleware/authMiddleware");
 const router = express.Router();
 
 /* ================= ONLINE STORAGE ================= */
-const cloudStorage = new CloudinaryStorage({
-  cloudinary,
-  params: {
-    folder: "smartstock/logos",
-    allowed_formats: ["png", "jpg", "jpeg", "webp"],
-    transformation: [{ width: 600, height: 600, crop: "limit" }],
-  },
-});
+const cloudStorage = createCloudinaryMulterStorage(cloudinary);
 
 const uploadOnline = multer({
   storage: cloudStorage,

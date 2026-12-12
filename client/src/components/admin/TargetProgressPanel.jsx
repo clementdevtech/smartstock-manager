@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../utils/api";
 
-export default function TargetProgressPanel() {
+export default function TargetProgressPanel({ refreshKey }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
@@ -28,7 +28,7 @@ export default function TargetProgressPanel() {
     };
 
     loadProgress();
-  }, []);
+  }, [refreshKey]);
 
   if (loading) return null;
 

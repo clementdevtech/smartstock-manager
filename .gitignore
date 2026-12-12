@@ -20,6 +20,7 @@ resources/
 .env
 .env.*
 !.env.example
+# VITE_* values are public build-time configuration; never put secrets here.
 !client/.env.production
 *.pem
 *.key

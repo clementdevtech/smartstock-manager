@@ -16,16 +16,47 @@ function tlsConfigurationError(message) {
 }
 
 function readCaCertificates() {
-  const caSetting = process.env.PGSSL_CA?.trim();
+  const configuredCaSetting = process.env.PGSSL_CA?.trim();
+  const bundledCaPath = path.resolve(__dirname, "../../prod-ca-2021.crt");
+  const caSetting = configuredCaSetting ||
+    (fs.existsSync(bundledCaPath) ? bundledCaPath : "");
   if (!caSetting) return null;
+  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(caSetting)) {
+    throw tlsConfigurationError("A private key cannot be used as a PostgreSQL CA certificate.");
+  }
 
   let caBundle;
-  try {
-    caBundle = caSetting.includes("-----BEGIN CERTIFICATE-----")
-      ? caSetting
-      : fs.readFileSync(path.resolve(caSetting), "utf8");
-  } catch {
-    throw tlsConfigurationError("The configured PostgreSQL CA certificate cannot be read.");
+  if (caSetting.includes("-----BEGIN CERTIFICATE-----")) {
+    caBundle = caSetting;
+  } else {
+    const caPath = path.resolve(caSetting);
+    try {
+      caBundle = fs.readFileSync(caPath, "utf8");
+    } catch (error) {
+      if (!configuredCaSetting || error.code !== "ENOENT" || caPath === bundledCaPath) {
+        throw tlsConfigurationError("The configured PostgreSQL CA certificate cannot be read.");
+      }
+
+      try {
+        caBundle = fs.readFileSync(bundledCaPath, "utf8");
+      } catch {
+        throw tlsConfigurationError("The configured PostgreSQL CA certificate cannot be read.");
+      }
+      console.warn("Configured PostgreSQL CA file not found; using the bundled CA certificate.");
+    }
+  }
+
+  if (configuredCaSetting) {
+    try {
+      const bundledCaBundle = fs.readFileSync(bundledCaPath, "utf8");
+      if (!caBundle.includes(bundledCaBundle.trim())) {
+        caBundle = `${caBundle}\n${bundledCaBundle}`;
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        throw tlsConfigurationError("The bundled PostgreSQL CA certificate cannot be read.");
+      }
+    }
   }
 
   if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(caBundle)) {
@@ -43,6 +74,8 @@ function readCaCertificates() {
     throw tlsConfigurationError("The configured PostgreSQL CA certificate is invalid.");
   }
 
+  const uniqueCertificates = [];
+  const fingerprints = new Set();
   for (const certificate of certificates) {
     let parsed;
     try {
@@ -59,9 +92,14 @@ function readCaCertificates() {
     ) {
       throw tlsConfigurationError("The configured PostgreSQL CA certificate is not a valid, current CA.");
     }
+
+    if (!fingerprints.has(parsed.fingerprint256)) {
+      fingerprints.add(parsed.fingerprint256);
+      uniqueCertificates.push(certificate);
+    }
   }
 
-  return certificates;
+  return uniqueCertificates;
 }
 
 function buildPoolConfig() {
@@ -99,7 +137,7 @@ function buildPoolConfig() {
 }
 
 /* =====================================================
-   🔌 CONNECT TO SUPABASE POSTGRES
+   🔌 CONNECT TO CONTROL POSTGRES
 ===================================================== */
 async function connectDB() {
   if (!process.env.DATABASE_URL) {
@@ -130,7 +168,7 @@ async function connectDB() {
 
     isPostgresConnected = true;
     connectionState = "connected";
-    console.log("✅ Supabase PostgreSQL connected");
+    console.log("✅ Control PostgreSQL connected");
     logConnectionInfo(connectionPool);
     setupDisconnectHandler(connectionPool);
   } catch (error) {
@@ -143,8 +181,17 @@ async function connectDB() {
         console.warn("⚠️ Failed PostgreSQL pool cleanup:", closeError.message);
       });
     }
-    console.error("❌ Supabase PostgreSQL connection failed:", error.code || "connection error");
-    console.log("⚠️ PostgreSQL is unavailable; local SQLite remains available");
+    if (error.code === "SMARTSTOCK_PG_TLS_CONFIG") {
+      console.error("❌ Control PostgreSQL TLS configuration failed:", error.message);
+    } else {
+      const { hostname, port } = new URL(process.env.DATABASE_URL);
+      console.error(
+        "❌ Main Control PostgreSQL connection failed:",
+        `${error.code || "connection error"} (${hostname}:${port || 5432})`,
+        error.message,
+      );
+    }
+    console.log("⚠️ Control PostgreSQL is unavailable; local SQLite remains available");
     scheduleReconnect();
   }
 }
@@ -157,7 +204,7 @@ function scheduleReconnect() {
 
   retryTimer = setTimeout(async () => {
     retryTimer = null;
-    console.log("🔄 Retrying Supabase PostgreSQL connection...");
+    console.log("🔄 Retrying Control PostgreSQL connection...");
     await connectDB();
   }, 15000);
 }
@@ -177,7 +224,7 @@ function setupDisconnectHandler(connectionPool) {
     if (pool !== connectionPool) return;
     isPostgresConnected = false;
     connectionState = "unavailable";
-    console.warn("⚠️ PostgreSQL disconnected:", err.code || "connection error");
+    console.warn("⚠️ Control PostgreSQL disconnected:", err.code || "connection error");
     scheduleReconnect();
   });
 }

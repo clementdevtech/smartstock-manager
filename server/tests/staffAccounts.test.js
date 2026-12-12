@@ -49,19 +49,19 @@ const adminRequest = (storeId = "store-a", extra = {}) => ({
   ...extra,
 });
 
-test("admin creates scoped staff accounts with roles and page permissions", async () => {
+test("admin creates scoped employee accounts that authenticate from SQLite", async () => {
   const created = await invoke(createUser, adminRequest("store-a", {
     body: {
       name: "Riley Staff",
       email: "riley@example.com",
       password: "a-strong-initial-password",
-      role: "store_manager",
+      role: "employee",
       permissions: ["sales", "customers"],
     },
   }));
 
   assert.equal(created.statusCode, 201);
-  assert.equal(created.body.user.role, "store_manager");
+  assert.equal(created.body.user.role, "employee");
   assert.deepEqual(created.body.user.permissions, ["sales", "customers"]);
   assert.equal(Object.prototype.hasOwnProperty.call(created.body.user, "password"), false);
 
@@ -71,7 +71,7 @@ test("admin creates scoped staff accounts with roles and page permissions", asyn
     ["riley@example.com"]
   );
   assert.equal(stored.role, "user");
-  assert.equal(stored.staffRole, "store_manager");
+  assert.equal(stored.staffRole, "employee");
   assert.deepEqual(JSON.parse(stored.permissions), ["sales", "customers"]);
   assert.equal(stored.storeId, "store-a");
   assert.equal(stored.adminId, "admin-a");
@@ -86,7 +86,7 @@ test("admin creates scoped staff accounts with roles and page permissions", asyn
     body: { email: "riley@example.com", password: "a-strong-initial-password" },
   });
   assert.equal(loginResponse.statusCode, 200);
-  assert.equal(loginResponse.body.user.role, "store_manager");
+  assert.equal(loginResponse.body.user.role, "employee");
   assert.deepEqual(loginResponse.body.user.permissions, ["sales", "customers"]);
 });
 

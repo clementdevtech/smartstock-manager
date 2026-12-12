@@ -10,6 +10,17 @@ origin. Set the GitHub Actions variables `VITE_API_URL`,
 (the exact same-origin `/downloads/smartstock.apk` URL) before releasing. Fix
 and redeploy the API before creating a release tag.
 
+The desktop and backend dependency trees require Node.js 22.12 or newer within
+Node 22. CI uses the latest Node 22 release. Keep the GitHub Actions runtime
+aligned with the `engines` fields in the root and backend package manifests.
+
+Before tagging, confirm that production PostgreSQL is connected, the signed APK
+is ready for the configured download URL, the Android signing secrets are set,
+and release QA is complete. Production dependency audits are required to pass.
+The full desktop audit currently reports issues in the Electron packaging
+toolchain; review those findings before release and do not apply
+`npm audit fix --force` blindly.
+
 ## Android closed testing
 
 1. Create a Play App Signing upload key and back it up securely. Do not commit
@@ -23,7 +34,8 @@ and redeploy the API before creating a release tag.
    `VITE_ANDROID_APP_URL` to its exact
    `/downloads/smartstock.apk` path. The default approved site is
    `https://smartstock-manager.pages.dev`.
-4. Create a version tag such as `v1.2.7`. The workflow builds and verifies a
+4. Create the version tag for the approved release (the current desktop
+   package version is `1.2.9`). The workflow builds and verifies a
    signed Android App Bundle and APK, calculates SHA-256 checksums, and stores
    those files plus `latest.json` as a CI artifact. The manifest contains the
    package version, APK URL, and SHA-256 checksum. No deployment or store
@@ -50,13 +62,23 @@ apps and updates submitted from August 31, 2026 onward
 
 ## Desktop releases
 
-The same version tag builds Windows, macOS, and Linux installers and stores
-them as CI artifacts with checksums. Automatic GitHub Release publishing is
-disabled. Review and validate the artifacts before any separately approved
-distribution. Installers are unsigned without platform signing certificates.
-Windows users may see SmartScreen warnings, and macOS users may need to approve
-an unidentified developer. Configure platform signing credentials before
-distributing broadly.
+For version 1.2.9, the same version tag builds Windows and Linux installers.
+macOS packaging is intentionally deferred and is not included in the release
+workflow or GitHub Release assets. After the preflight, Android, and desktop
+builds succeed, a tag run publishes the Windows and Linux installers, updater
+metadata, and checksums to a GitHub Release. A
+`workflow_dispatch` run on a branch builds CI artifacts only; dispatching the
+workflow on a version tag publishes a release. Do not push or dispatch a
+version tag until testing and distribution are approved.
+
+Windows NSIS and Linux AppImage and Debian `.deb` installs use
+`electron-updater` with the published GitHub Release metadata. Installing a
+Linux `.deb` update may require the user's operating-system authorization.
+macOS distribution and updates remain deferred and will require appropriate
+signing and notarization. Installers are unsigned without platform signing certificates.
+Windows users may see SmartScreen warnings, and macOS users may need to
+approve an unidentified developer. Configure platform signing credentials
+before distributing broadly.
 
 The Windows installer launches SmartStock after installation. On first start,
 the app creates a unique authentication signing key for that installation and
@@ -112,12 +134,79 @@ live status, not a persisted liveness history. Platform sales analytics
 currently aggregates tenant databases when requested; it does not persist
 product-ranking snapshots in the control database.
 
-## Manual checks
+## Local release checks
 
-Local desktop builds can be created with `npm.cmd run build`. A signed Android
-bundle and APK require Java 21 and these environment variables:
-`ANDROID_KEYSTORE_PATH`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`, and
-`ANDROID_KEY_PASSWORD`. From the repository root, run
-`Set-Location .\android` followed by
-`.\gradlew.bat bundleRelease assembleRelease` after setting them. Never use a
-debug APK as a production release.
+Run these from the repository root on Node.js 22.12 or newer in the Node 22
+line. The production preflight calls the live API; do not run it until the
+production API and database are expected to be online.
+
+```sh
+node --version
+npm ci
+npm ci --prefix client
+npm ci --prefix server
+npm run lint --prefix client
+npm test --prefix client
+npm test --prefix server
+npm audit --omit=dev
+npm audit --prefix client
+npm audit --prefix server
+```
+
+Set the public production variables before building. Use the actual deployed
+API URL; the website and APK URL must match the configured site exactly:
+
+```sh
+export VITE_API_URL="https://YOUR_PRODUCTION_API_HOST"
+export VITE_PUBLIC_SITE_URL="https://smartstock-manager.pages.dev"
+export VITE_ANDROID_APP_URL="https://smartstock-manager.pages.dev/downloads/smartstock.apk"
+npm run release:preflight
+```
+
+For local Linux packaging and Android QA:
+
+```sh
+npm run build:linux -- --publish never
+npm run mobile:build
+cd android
+./gradlew assembleDebug
+```
+
+The Android debug APK is for QA only. For a signed local release, use Java 21
+and set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEYSTORE_PASSWORD`, and `ANDROID_KEY_PASSWORD` without putting the
+keystore or passwords in source control. The preferred release path is the
+GitHub workflow, which reads the Android signing secrets and validates both
+signatures.
+
+## Staging and publishing commands
+
+First review the worktree and commit only the intended release changes. This
+repository currently has many modified files; inspect them individually and do
+not use `git add -A` without checking for local environment files, keys, or
+generated artifacts.
+
+```sh
+git status --short
+git diff --check
+git diff --stat
+```
+
+In GitHub Actions, run **SmartStock Production Release** with
+`workflow_dispatch` on the reviewed branch. This creates CI artifacts but does
+not publish a desktop GitHub Release. Confirm the preflight, signatures,
+checksums, platform builds, and device QA before publishing.
+
+Pushing a version tag automatically publishes the desktop installers to a
+GitHub Release. For the current package version, the tag would be
+`v1.2.9`; run these commands only after the release commit is approved:
+
+```sh
+git tag -a v1.2.9 -m "SmartStock POS 1.2.9"
+git push origin v1.2.9
+```
+
+Android artifacts are uploaded as CI artifacts, not attached to the desktop
+GitHub Release. After validation, publish the signed APK and generated
+`latest.json` to the website paths described above. Never distribute the debug
+APK.

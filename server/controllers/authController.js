@@ -267,7 +267,6 @@ exports.register = async (req, res) => {
       password,
       storeName,
       phone,
-      country,
       logoUrl,
       productKey,
       inviteCode,
@@ -279,10 +278,13 @@ exports.register = async (req, res) => {
       return res.status(400).json({ message: "Missing required fields" });
     }
 
-    const hashed = await bcrypt.hash(password, 12);
+    if (Admin !== true && Admin !== "true") {
+      return res.status(403).json({
+        message: "Only administrators can register. Employees and managers must be created by their administrator.",
+      });
+    }
 
-    /* =====================================================
-       🔎 CHECK IF FIRST ADMIN (POSTGRES ONLY)
+    const hashed = await bcrypt.hash(password, 12);
 
     /* =====================================================
        🥇 FIRST ADMIN → POSTGRES ONLY
@@ -382,27 +384,8 @@ exports.register = async (req, res) => {
       }
       }
 
-    /* =====================================================
-       👤 NORMAL USER
-       ❌ NO PRODUCT KEY
-       ❌ NO POSTGRES INSERT
-       ❌ LOCAL SQLITE ONLY
-    ===================================================== */
-    if (productKey) {
-      return res.status(400).json({
-        message: "Product key is not allowed for normal users"
-      });
-    }
-
-    return res.json({
-      user: {
-        email,
-        storeName,
-        role: "user",
-        country,
-        logoUrl: logoUrl || null
-      },
-      role: "user"
+    return res.status(403).json({
+      message: "Only administrators can register. Employees and managers must be created by their administrator.",
     });
 
   } catch (err) {
@@ -435,37 +418,26 @@ exports.loginUser = async (req, res) => {
 
     const normalizedEmail = email.toLowerCase().trim();
 
-    /* =====================================================
-       1️⃣ POSTGRES FIRST (ADMINS ONLY)
-    ===================================================== */
-    let pg = { rowCount: 0, rows: [] };
-    let postgresLookupFailed = false;
+    let controlDatabaseUnavailable = false;
+    let adminResult;
     try {
-      await ensureStaffAccessTable(query);
-      pg = await query(
+      adminResult = await query(
         `
-        SELECT 
-          u.*,
-          s.id AS store_id,
-          s.name AS store_name,
-          sa.role AS staff_role,
-          sa.admin_id AS staff_admin_id,
-          sa.store_id AS staff_store_id,
-          sa.permissions AS staff_permissions
+        SELECT u.*, s.id AS store_id, s.name AS store_name
         FROM users u
         LEFT JOIN stores s ON s.admin_id = u.id
-        LEFT JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
-        WHERE u.email = $1
+        WHERE LOWER(u.email) = $1 AND u.role IN ('admin', 'superadmin')
+        LIMIT 1
         `,
         [normalizedEmail]
       );
     } catch (err) {
-      postgresLookupFailed = true;
-      console.warn("⚠️ PostgreSQL login lookup failed; checking local employee accounts:", err.code || "database error");
+      controlDatabaseUnavailable = true;
+      console.warn("Admin login lookup failed:", err.code || "database error");
     }
 
-    if (pg.rowCount) {
-      const user = pg.rows[0];
+    if (adminResult?.rowCount) {
+      const user = adminResult.rows[0];
 
       const match = await bcrypt.compare(password, user.password);
       if (!match) {
@@ -490,77 +462,13 @@ exports.loginUser = async (req, res) => {
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.staff_role || user.role,
-        storeId: user.staff_store_id || user.store_id,
+        role: user.role,
+        storeId: user.store_id,
         storeName: user.store_name,
-        adminId: user.staff_admin_id || (user.role === "admin" ? user.id : undefined),
-        permissions: parsePermissions(user.staff_permissions),
+        adminId: user.role === "admin" ? user.id : undefined,
+        permissions: [],
         isSuperAdmin: user.role === "superadmin",
       };
-
-      if (
-        process.env.NODE_ENV === "production" &&
-        process.env.ELECTRON_RUN !== "true" &&
-        userWithStore.adminId &&
-        userWithStore.storeId &&
-        ["employee", "store_manager"].includes(userWithStore.role?.toLowerCase())
-      ) {
-        try {
-          await storeDatabase.getStorePool(
-            userWithStore.adminId,
-            userWithStore.storeId,
-          );
-        } catch (error) {
-          return res.status(error.statusCode || 503).json({
-            message: error.code === "STORE_DATABASE_NOT_CONFIGURED"
-              ? "Your administrator must finish store database setup before staff can sign in."
-              : "The configured store database is unavailable. Contact your administrator.",
-          });
-        }
-      }
-
-      if (user.staff_role && user.role === "user") {
-        try {
-          db.run(
-            `INSERT INTO local_users (
-               postgresId, email, password, role, name, staffRole, permissions,
-               storeId, adminId, storeName, syncStatus, createdAt, updatedAt
-             ) VALUES (?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, 'synced', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-             ON CONFLICT(email) DO UPDATE SET
-               postgresId = excluded.postgresId,
-               password = excluded.password,
-               name = excluded.name,
-               staffRole = excluded.staffRole,
-               permissions = excluded.permissions,
-               storeId = excluded.storeId,
-               adminId = excluded.adminId,
-               storeName = excluded.storeName,
-               syncStatus = 'synced',
-               updatedAt = CURRENT_TIMESTAMP
-             WHERE local_users.postgresId = excluded.postgresId
-                OR (
-                  local_users.postgresId IS NULL
-                  AND local_users.syncStatus = 'pending'
-                  AND local_users.staffRole IN ('employee', 'store_manager')
-                  AND local_users.adminId = excluded.adminId
-                  AND local_users.storeId = excluded.storeId
-                )`,
-            [
-              String(user.id),
-              normalizedEmail,
-              user.password,
-              user.name,
-              user.staff_role,
-              JSON.stringify(userWithStore.permissions || []),
-              String(userWithStore.storeId),
-              String(userWithStore.adminId),
-              user.store_name || null,
-            ]
-          );
-        } catch (error) {
-          console.warn("Employee account cache deferred:", error.code || "database error");
-        }
-      }
 
       return res.json({
         user: userWithStore,
@@ -569,9 +477,109 @@ exports.loginUser = async (req, res) => {
       });
     }
 
+    let manager;
+    if (!controlDatabaseUnavailable) {
+      try {
+        await ensureStaffAccessTable(query);
+        const result = await query(
+          `SELECT u.id::text AS id, u.name, u.email, u.password,
+                  s.name AS store_name, sa.admin_id, sa.store_id,
+                  sa.permissions
+           FROM users u
+           JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
+           LEFT JOIN stores s ON s.id::text = sa.store_id
+           WHERE LOWER(u.email) = $1 AND sa.role = 'store_manager'
+           LIMIT 1`,
+          [normalizedEmail],
+        );
+        manager = result.rows[0] || null;
+      } catch (err) {
+        controlDatabaseUnavailable = true;
+        console.warn("Manager account lookup failed:", err.code || "database error");
+      }
+    }
+
+    if (manager) {
+      let pool;
+      try {
+        pool = await storeDatabase.getStorePool(manager.admin_id, manager.store_id);
+        if (!pool) {
+          throw Object.assign(
+            new Error("The administrator's PostgreSQL database is not configured."),
+            { statusCode: 409, code: "STORE_DATABASE_NOT_CONFIGURED" },
+          );
+        }
+
+        const findManager = () => pool.query(
+          `SELECT name, email, password_hash, permissions
+           FROM smartstock_staff_accounts
+           WHERE admin_id = $1 AND store_id = $2 AND email = $3
+           LIMIT 1`,
+          [String(manager.admin_id), String(manager.store_id), normalizedEmail],
+        );
+        let tenantResult = await findManager();
+        let tenantManager = tenantResult.rows[0];
+
+        if (!tenantManager) {
+          const legacyPasswordMatches = await bcrypt.compare(password, manager.password);
+          if (!legacyPasswordMatches) {
+            return res.status(401).json({ message: "Invalid email or password" });
+          }
+
+          await pool.query(
+            `INSERT INTO smartstock_staff_accounts
+               (admin_id, store_id, email, name, password_hash, permissions)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+             ON CONFLICT (admin_id, store_id, email) DO NOTHING`,
+            [
+              String(manager.admin_id),
+              String(manager.store_id),
+              normalizedEmail,
+              manager.name,
+              manager.password,
+              JSON.stringify(parsePermissions(manager.permissions)),
+            ],
+          );
+          tenantResult = await findManager();
+          tenantManager = tenantResult.rows[0];
+        }
+
+        if (!tenantManager) {
+          throw new Error("The manager account could not be initialized in the administrator database.");
+        }
+
+        const tenantPasswordMatches = await bcrypt.compare(password, tenantManager.password_hash);
+        if (!tenantPasswordMatches) {
+          return res.status(401).json({ message: "Invalid email or password" });
+        }
+
+        const userWithStore = {
+          id: manager.id,
+          name: tenantManager.name,
+          email: tenantManager.email,
+          role: "store_manager",
+          storeId: String(manager.store_id),
+          storeName: manager.store_name,
+          adminId: String(manager.admin_id),
+          permissions: parsePermissions(tenantManager.permissions),
+        };
+        return res.json({
+          user: userWithStore,
+          role: userWithStore.role,
+          token: generateToken(userWithStore),
+        });
+      } catch (error) {
+        console.error("Manager PostgreSQL authentication failed:", error.code || "database error");
+        return res.status(error.statusCode || 503).json({
+          message: error.code === "STORE_DATABASE_NOT_CONFIGURED"
+            ? "Your administrator must finish store database setup before managers can sign in."
+            : "The administrator's PostgreSQL database is unavailable. Contact your administrator.",
+        });
+      }
+    }
+
     /* =====================================================
-       2️⃣ SQLITE FALLBACK (LOCAL USERS ONLY)
-       🚫 NO STORE ID
+       SQLITE AUTHENTICATION (EMPLOYEES ONLY)
     ===================================================== */
     const local = db.get(
       `SELECT * FROM local_users WHERE email = ?`,
@@ -579,32 +587,20 @@ exports.loginUser = async (req, res) => {
     );
 
     if (!local) {
-      const postgres = dbStatus();
-      if (postgresLookupFailed || !postgres.connected) {
+      if (controlDatabaseUnavailable || !dbStatus().connected) {
         return res.status(503).json({
-          message: "Administrator sign-in is unavailable because PostgreSQL is not connected. Local employee accounts can still sign in.",
+          message: "PostgreSQL authentication is unavailable. Local employee accounts can still sign in.",
         });
       }
       return res.status(401).json({ message: "Invalid email or password" });
     }
 
-    if (
-      process.env.NODE_ENV === "production" &&
-      process.env.ELECTRON_RUN !== "true" &&
-      ["employee", "store_manager"].includes(local.staffRole?.toLowerCase())
-    ) {
-      try {
-        await storeDatabase.getStorePool(local.adminId, local.storeId);
-      } catch (error) {
-        return res.status(error.statusCode || 503).json({
-          message: error.code === "STORE_DATABASE_NOT_CONFIGURED"
-            ? "Your administrator must finish store database setup before staff can sign in."
-            : "The configured store database is unavailable. Contact your administrator.",
-        });
-      }
+    if (local.staffRole?.toLowerCase() === "store_manager") {
+      return res.status(503).json({
+        message: "Manager sign-in requires the administrator's PostgreSQL database. Local SQLite is for employee accounts.",
+      });
     }
 
-    // 🔒 Hard block: local cannot be admin
     if (local.role && local.role !== "user") {
       return res.status(403).json({
         message: "Invalid user type"

@@ -10,6 +10,8 @@ import { Link } from "react-router-dom";
 import { getStaffHomePath } from "../config/staffAccess";
 import AuthExperienceShell from "../components/AuthExperienceShell";
 import { getAuthErrorMessage } from "../utils/authError";
+import { cacheDesktopOfflineSession } from "../utils/api";
+import { hasAdminDeviceSetup, requiresAdminDeviceSetup } from "../utils/deviceSetup";
 
 import {
   Card,
@@ -36,6 +38,22 @@ export default function Login() {
 
     try {
       const res = await login(data.email, data.password);
+
+      if (
+        requiresAdminDeviceSetup(res.user) &&
+        !(await hasAdminDeviceSetup(res.user.adminId))
+      ) {
+        toast({
+          title: "Administrator setup required",
+          description: "Ask your store administrator to sign in on this device first.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      if (["employee", "user"].includes(res.user.role?.toLowerCase())) {
+        void cacheDesktopOfflineSession(data);
+      }
 
       /**
        * ✅ IMPORTANT
@@ -165,7 +183,7 @@ export default function Login() {
               </Button>
 
               <p className="text-sm text-center text-muted-foreground">
-                Don’t have an account?{" "}
+                Administrator?{" "}
                 <Link to="/register" className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">Create account</Link>
               </p>
             </CardFooter>

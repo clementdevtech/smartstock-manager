@@ -1,4 +1,3 @@
-import React from 'react';
 import { ArrowUpRight, ArrowDownRight } from 'lucide-react';
 
 const Card = ({ title, value, icon: Icon, trend }) => {

@@ -82,7 +82,7 @@ function findGuideElement(selector) {
   if (!visible.length) return null;
 
   // When the selector named an element tag (e.g. button/input/a), keep only it
-  const tagMatch = selector.match(/^([a-zA-Z][\w-]*?)(?=[\[:.#]|$)/);
+  const tagMatch = selector.match(/^([a-zA-Z][\w-]*?)(?=\[|[:.#]|$)/);
   const tag = tagMatch && tagMatch[1].toLowerCase();
   const filtered = tag
     ? visible.filter((el) => el.tagName.toLowerCase() === tag)

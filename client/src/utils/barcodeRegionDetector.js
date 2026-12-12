@@ -2,7 +2,6 @@ let canvas;
 let ctx;
 
 let prevFrame = null;
-let motionMap = null;
 
 /* ================================
    INIT

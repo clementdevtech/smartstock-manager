@@ -14,6 +14,7 @@ const {
 } = require("../controllers/reportController");
 
 const { protect } = require("../middleware/authMiddleware");
+const requireAdmin = require("../middleware/adminMiddleware");
 
 /* ===================== REPORT ROUTES ===================== */
 
@@ -25,6 +26,6 @@ router.get("/target-progress", protect, targetProgress);
 router.get("/forecast", protect, forecast);
 router.get("/profit-leaks", protect, profitLeaks);
 router.get("/export/:table", protect, exportCSV);
-router.post("/auto", protect, generateAutoTarget);
+router.post("/auto", protect, requireAdmin, generateAutoTarget);
 
 module.exports = router;

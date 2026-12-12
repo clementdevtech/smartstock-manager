@@ -1,4 +1,4 @@
-import React, {
+import {
   useEffect,
   useState,
   useRef,
@@ -674,7 +674,7 @@ const handleCheckout = async () => {
             </div>
           ) : filteredItems.length === 0 ? (
             <p className="col-span-full rounded-2xl border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
-              No items match "{search.trim()}".
+              No items match &quot;{search.trim()}&quot;.
             </p>
           ) : filteredItems.map((i)=>(
             <button

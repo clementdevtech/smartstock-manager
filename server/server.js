@@ -133,7 +133,7 @@ app.use((err, _req, res, _next) => {
    🚀 START SERVER (CRITICAL FIXED SECTION)
 ===================================================== */
 const PORT = Number(process.env.PORT) || 3333;
-const HOST = isElectron ? "127.0.0.1" : "0.0.0.0";
+const HOST = isElectron ? "127.0.0.1" : (process.env.SMARTSTOCK_HOST || "0.0.0.0");
 
 let server;
 let syncInterval;
@@ -144,6 +144,7 @@ let auxSyncPromise = null;
 
 function runSalesSync() {
   if (shuttingDown || salesSyncPromise) return salesSyncPromise;
+  if (!dbStatus().connected) return;
   salesSyncPromise = Promise.resolve()
     .then(() => syncOfflineSales())
     .catch((error) => {
@@ -157,6 +158,7 @@ function runSalesSync() {
 
 function runAuxSync() {
   if (shuttingDown || auxSyncPromise) return auxSyncPromise;
+  if (!dbStatus().connected) return;
   const workers = [
     ["offline logo", syncOfflineLogos],
     ["inventory", syncPendingItems],
@@ -212,7 +214,11 @@ function start() {
     try {
       console.log("🔄 Connecting database...");
       await connectDB();
-      console.log("✅ Database connection completed");
+      if (!dbStatus().connected) {
+        console.warn("⚠️ Background sync is waiting for Control PostgreSQL.");
+        return;
+      }
+      console.log("✅ Control PostgreSQL connection completed");
       if (!shuttingDown) {
         void runSalesSync();
         void runAuxSync();

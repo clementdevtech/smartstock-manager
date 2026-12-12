@@ -86,6 +86,45 @@ test("audit middleware records authenticated failures and ignores unauthenticate
   assert.equal(calls[3][1][8], 400);
 });
 
+test("audit middleware ignores heartbeat requests mounted under the activity route", async () => {
+  const calls = [];
+  const middleware = createAuditActivity(async (sql, params) => {
+    calls.push({ sql, params });
+    return { rows: [] };
+  }, () => {});
+  const activity = express.Router();
+  activity.post("/heartbeat", (req, res) => {
+    req.user = { id: "user-1", role: "employee", storeId: "store-1" };
+    res.status(204).end();
+  });
+  const app = express();
+  app.use(middleware);
+  app.use("/api/activity", activity);
+  const server = await new Promise((resolve) => {
+    const listeningServer = app.listen(0, () => resolve(listeningServer));
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      const request = http.request({
+        host: "127.0.0.1",
+        port: server.address().port,
+        path: "/api/activity/heartbeat",
+        method: "POST",
+      }, (response) => {
+        response.resume();
+        response.on("end", resolve);
+      });
+      request.on("error", reject);
+      request.end();
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls.length, 0);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test("audit middleware records mounted route templates without request identifiers", async () => {
   const calls = [];
   const middleware = createAuditActivity(async (sql, params) => {

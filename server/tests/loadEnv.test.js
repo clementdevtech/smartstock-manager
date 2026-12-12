@@ -15,6 +15,8 @@ test("rejects malformed or non-PostgreSQL connection URLs without revealing cred
     "JWT_SECRET",
     "SMARTSTOCK_JWT_SECRET",
     "ELECTRON_RUN",
+    "SMARTSTOCK_DEV_MODE",
+    "SMARTSTOCK_DATABASE_MODE",
     "NODE_ENV",
     "SMARTSTOCK_ENV_PATH",
   ];
@@ -49,6 +51,8 @@ test("does not require a PostgreSQL URL for a SQLite desktop configuration", () 
     "JWT_SECRET",
     "SMARTSTOCK_JWT_SECRET",
     "ELECTRON_RUN",
+    "SMARTSTOCK_DEV_MODE",
+    "SMARTSTOCK_DATABASE_MODE",
     "NODE_ENV",
     "SMARTSTOCK_ENV_PATH",
   ];
@@ -65,6 +69,60 @@ test("does not require a PostgreSQL URL for a SQLite desktop configuration", () 
 
     assert.doesNotThrow(loadEnv);
   } finally {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("Electron development uses server .env database URL, but production keeps saved URL", () => {
+  const keys = [
+    "DATABASE_URL",
+    "SMARTSTOCK_DATABASE_URL",
+    "JWT_SECRET",
+    "SMARTSTOCK_JWT_SECRET",
+    "ELECTRON_RUN",
+    "SMARTSTOCK_DEV_MODE",
+    "SMARTSTOCK_DATABASE_MODE",
+    "NODE_ENV",
+    "SMARTSTOCK_ENV_PATH",
+  ];
+  const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const developmentUrl = "postgresql://dev-user:dev-secret@db.example.test:5432/devdb";
+  const savedUrl = "postgresql://saved-user:saved-secret@localhost:5432/saveddb";
+
+  try {
+    fs.writeFileSync(
+      isolatedEnvFile,
+      `SMARTSTOCK_DATABASE_URL=${developmentUrl}\n`,
+    );
+    process.env.SMARTSTOCK_ENV_PATH = isolatedEnvFile;
+    process.env.ELECTRON_RUN = "true";
+    process.env.SMARTSTOCK_DATABASE_MODE = "postgres";
+    process.env.SMARTSTOCK_DATABASE_URL = savedUrl;
+    process.env.DATABASE_URL = savedUrl;
+    process.env.SMARTSTOCK_JWT_SECRET = "test-only-signing-secret";
+
+    process.env.SMARTSTOCK_DEV_MODE = "false";
+    process.env.NODE_ENV = "production";
+    loadEnv();
+    assert.equal(process.env.DATABASE_URL, savedUrl);
+
+    process.env.SMARTSTOCK_DEV_MODE = "true";
+    process.env.NODE_ENV = "development";
+    loadEnv();
+    assert.equal(process.env.SMARTSTOCK_DATABASE_URL, developmentUrl);
+    assert.equal(process.env.DATABASE_URL, developmentUrl);
+
+    process.env.SMARTSTOCK_DATABASE_MODE = "sqlite";
+    delete process.env.SMARTSTOCK_DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    loadEnv();
+    assert.equal(process.env.DATABASE_URL, undefined);
+    assert.equal(process.env.SMARTSTOCK_DATABASE_URL, undefined);
+  } finally {
+    fs.writeFileSync(isolatedEnvFile, "");
     for (const [key, value] of Object.entries(original)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

@@ -20,7 +20,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Install dependencies
         run: npm ci
       - name: Install client dependencies
@@ -31,6 +31,13 @@ jobs:
         run: npm test --prefix client
       - name: Run backend tests
         run: npm test --prefix server
+      - name: Run client lint
+        run: npm run lint --prefix client
+      - name: Audit production dependencies
+        run: |
+          npm audit --omit=dev
+          npm audit --prefix client
+          npm audit --prefix server
       - name: Verify production API, database, and Android CORS
         env:
           VITE_API_URL: ${{ vars.VITE_API_URL }}
@@ -49,7 +56,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -169,7 +176,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
 
     runs-on: ${{ matrix.os }}
 
@@ -181,7 +188,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: "npm"
 
       - name: Install dependencies
@@ -254,17 +261,72 @@ jobs:
           VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
           VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
         run: npm run build:linux -- --publish never
-
-      - name: Build macOS desktop app
-        if: runner.os == 'macOS'
-        env:
-          VITE_API_URL: ${{ vars.VITE_API_URL }}
-          VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
-          VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
-        run: npm run build:mac -- --publish never
+      - name: Calculate Linux package checksums
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cd dist
+          sha256sum SmartStock-POS-*.AppImage SmartStock-POS-*.deb > SHA256SUMS-linux
+          cat SHA256SUMS-linux >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: smartstock-${{ runner.os }}-${{ steps.version.outputs.name }}
           path: dist/
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [preflight, android, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: smartstock-Windows-${{ steps.version.outputs.name }}
+          path: release-assets/windows
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: smartstock-Linux-${{ steps.version.outputs.name }}
+          path: release-assets/linux
+      - name: Validate desktop release payload
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          test -s "release-assets/windows/latest.yml"
+          test -s "release-assets/windows/SmartStock-POS-Setup-${VERSION}-x64.exe"
+          test -s "release-assets/windows/SmartStock-POS-Setup-${VERSION}-x64.exe.blockmap"
+          test -s "release-assets/windows/SmartStock-POS-Setup-${VERSION}-x64.exe.sha256"
+          test -s "release-assets/linux/latest-linux.yml"
+          test -s "release-assets/linux/SmartStock-POS-${VERSION}-x86_64.AppImage"
+          test -s "release-assets/linux/SmartStock-POS-${VERSION}-amd64.deb"
+          test -s "release-assets/linux/SHA256SUMS-linux"
+
+      - name: Publish desktop GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+        shell: bash
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "SmartStock POS ${VERSION}" \
+            --generate-notes \
+            release-assets/windows/SmartStock-POS-Setup-*.exe \
+            release-assets/windows/*.blockmap \
+            release-assets/windows/latest.yml \
+            release-assets/windows/*.sha256 \
+            release-assets/linux/SmartStock-POS-*.AppImage \
+            release-assets/linux/SmartStock-POS-*.deb \
+            release-assets/linux/latest-linux.yml \
+            release-assets/linux/SHA256SUMS-linux

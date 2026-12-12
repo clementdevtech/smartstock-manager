@@ -59,7 +59,9 @@ const recentActivity = asyncHandler(async (req, res) => {
     return res.status(400).json({ message: "A store account is required" });
   }
 
-  const scope = isSuperAdmin ? "" : "WHERE a.store_id = $1";
+  const scope = isSuperAdmin
+    ? "WHERE a.route <> '/api/activity/heartbeat'"
+    : "WHERE a.store_id = $1 AND a.route <> '/api/activity/heartbeat'";
   const countResult = await query(
     `SELECT COUNT(*)::int AS total
      FROM smartstock_audit_events a

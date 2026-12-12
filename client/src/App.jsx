@@ -252,7 +252,7 @@ function AppContent() {
                 path="/"
                 element={
                   !user
-                    ? <Navigate to="/register" replace />
+                    ? <Navigate to="/login" replace />
                     : isSuperAdmin
                       ? <Navigate to="/super-admin" replace />
                       : user.role?.toLowerCase() === "admin"
@@ -385,7 +385,7 @@ function AppContent() {
                 path="*"
                 element={
                   !user
-                    ? <Navigate to="/register" replace />
+                    ? <Navigate to="/login" replace />
                     : isSuperAdmin
                       ? <Navigate to="/super-admin" replace />
                       : user.role?.toLowerCase() === "admin"
@@ -407,8 +407,7 @@ function AppContent() {
           !loading &&
           Boolean(user) &&
           !isSuperAdmin &&
-          !hideLayout &&
-          !window.electronAPI?.isDesktop
+          !hideLayout
         }
         onSignOut={logoutUser}
         user={user}

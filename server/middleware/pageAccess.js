@@ -26,6 +26,20 @@ function requiredPermissions(req) {
   if (base === "/api/reports") return ["dashboard", "reports"];
   if (base === "/api/forecast" || base === "/api/targets") return ["dashboard", "reports"];
   if (base === "/api/activity" && path === "/recent") return ["activity"];
+  if (base === "/api/settings" && path === "/business-type" && method === "GET") {
+    return [
+      "dashboard",
+      "pos",
+      "inventory",
+      "sales",
+      "customers",
+      "operations",
+      "payments",
+      "reports",
+      "activity",
+      "settings",
+    ];
+  }
   if (base === "/api/settings") return ["settings"];
   return [];
 }
@@ -44,7 +58,7 @@ function requirePageAccess(req, res, next) {
     const base = (req.baseUrl || "").replace(/\/+$/, "");
     const path = req.path || "/";
     const isAccountRoute =
-      (base === "/api/auth" && path === "/me") ||
+      (base === "/api/auth" && ["/me", "/store-setup"].includes(path)) ||
       (base === "/api/activity" && path === "/heartbeat") ||
       (base === "/api/users" && ["/profile", "/change-password"].includes(path));
     if (isAccountRoute) return next();

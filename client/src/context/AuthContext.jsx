@@ -1,5 +1,5 @@
 import { createContext, useEffect, useState } from "react";
-import { api } from "../utils/api";
+import { api, API_MODE_KEY, OFFLINE_TOKEN_KEY } from "../utils/api";
 
 export const AuthContext = createContext(null);
 
@@ -58,6 +58,8 @@ export const AuthProvider = ({ children }) => {
         localStorage.removeItem("user");
         localStorage.removeItem("storeId");
         sessionStorage.removeItem("token");
+        localStorage.removeItem(OFFLINE_TOKEN_KEY);
+        localStorage.removeItem(API_MODE_KEY);
 
         setUser(null);
       } finally {
@@ -90,6 +92,8 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem("user");
     localStorage.removeItem("storeId");
     sessionStorage.removeItem("token");
+    localStorage.removeItem(OFFLINE_TOKEN_KEY);
+    localStorage.removeItem(API_MODE_KEY);
 
     setUser(null);
   };

@@ -3,6 +3,8 @@ dist
 .vscode
 .DS_Store
 .env
+.env.*
+!.env.example
 package-lock.json
 !package-lock.json
 

@@ -45,16 +45,30 @@ function applyAliases() {
 module.exports = function loadEnv() {
   const explicitEnvPath = process.env.SMARTSTOCK_ENV_PATH || process.env.ENV_PATH;
   const envPath = explicitEnvPath || path.join(__dirname, ".env");
+  const isElectron = process.env.ELECTRON_RUN === "true";
   if (explicitEnvPath && !fs.existsSync(envPath)) {
     throw new Error(`Configured env file not found: ${explicitEnvPath}`);
   }
   if (fs.existsSync(envPath)) {
-    dotenv.config({ path: envPath });
+    const parsedEnv = dotenv.config({ path: envPath }).parsed || {};
+    if (isElectron && process.env.SMARTSTOCK_DATABASE_MODE === "sqlite") {
+      delete process.env.SMARTSTOCK_DATABASE_URL;
+      delete process.env.DATABASE_URL;
+    } else if (
+      isElectron &&
+      process.env.SMARTSTOCK_DEV_MODE === "true"
+    ) {
+      const developmentDatabaseUrl =
+        parsedEnv.SMARTSTOCK_DATABASE_URL || parsedEnv.DATABASE_URL;
+      if (developmentDatabaseUrl?.trim()) {
+        process.env.SMARTSTOCK_DATABASE_URL = developmentDatabaseUrl;
+        process.env.DATABASE_URL = developmentDatabaseUrl;
+      }
+    }
   }
 
   applyAliases();
 
-  const isElectron = process.env.ELECTRON_RUN === "true";
   const jwtSecret = pickFirst("SMARTSTOCK_JWT_SECRET", "JWT_SECRET");
   const databaseUrl = pickFirst("SMARTSTOCK_DATABASE_URL", "DATABASE_URL");
 

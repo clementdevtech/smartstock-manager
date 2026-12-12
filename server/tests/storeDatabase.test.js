@@ -2,35 +2,66 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { X509Certificate } = require("node:crypto");
 const { rootCertificates } = require("node:tls");
 const { createStoreDatabaseService } = require("../services/storeDatabase");
+const testCaCertificate = rootCertificates.find((certificate) => {
+  const parsed = new X509Certificate(certificate);
+  const now = Date.now();
+  return parsed.ca &&
+    Date.parse(parsed.validFrom) <= now &&
+    Date.parse(parsed.validTo) >= now;
+});
 
-test("production store routing refuses to fall back to the control database before setup", async () => {
+test("store routing never falls back to the control database before setup", async () => {
   const originalNodeEnv = process.env.NODE_ENV;
   const originalElectronRun = process.env.ELECTRON_RUN;
-  const statements = [];
-  process.env.NODE_ENV = "production";
-  delete process.env.ELECTRON_RUN;
-  const service = createStoreDatabaseService({
-    controlQuery: async (sql) => {
-      statements.push(sql);
-      return { rows: [] };
-    },
-  });
+  const environments = [
+    { nodeEnv: "production", electronRun: null },
+    { nodeEnv: "development", electronRun: "true" },
+    { nodeEnv: "development", electronRun: null },
+  ];
 
   try {
-    await assert.rejects(
-      service.queryForStore("admin-1", "store-1", "SELECT store data"),
-      (error) => error.statusCode === 409 &&
-        error.code === "STORE_DATABASE_NOT_CONFIGURED",
-    );
-    assert.equal(statements.some((sql) => sql === "SELECT store data"), false);
+    for (const environment of environments) {
+      process.env.NODE_ENV = environment.nodeEnv;
+      if (environment.electronRun) process.env.ELECTRON_RUN = environment.electronRun;
+      else delete process.env.ELECTRON_RUN;
+
+      const statements = [];
+      let transactionCallbackCalled = false;
+      const service = createStoreDatabaseService({
+        controlQuery: async (sql) => {
+          statements.push(sql);
+          return { rows: [] };
+        },
+      });
+
+      try {
+        const isUnconfiguredStore = (error) => error.statusCode === 409 &&
+          error.code === "STORE_DATABASE_NOT_CONFIGURED";
+        await assert.rejects(
+          service.queryForStore("admin-1", "store-1", "SELECT store data"),
+          isUnconfiguredStore,
+        );
+        await assert.rejects(
+          service.withStoreTransaction("admin-1", "store-1", async () => {
+            transactionCallbackCalled = true;
+          }),
+          isUnconfiguredStore,
+        );
+
+        assert.equal(statements.includes("SELECT store data"), false);
+        assert.equal(transactionCallbackCalled, false);
+      } finally {
+        await service.closeStorePools();
+      }
+    }
   } finally {
     if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = originalNodeEnv;
     if (originalElectronRun === undefined) delete process.env.ELECTRON_RUN;
     else process.env.ELECTRON_RUN = originalElectronRun;
-    await service.closeStorePools();
   }
 });
 
@@ -197,31 +228,58 @@ test("known store databases are upgraded through the current operations schema",
   assert.ok(statements.some((sql) => sql.includes("CREATE TABLE smartstock_sales")));
   assert.ok(statements.some((sql) => sql.includes("CREATE TABLE IF NOT EXISTS smartstock_expenses")));
   assert.ok(statements.some((sql) => sql.includes("CREATE TABLE IF NOT EXISTS smartstock_employees")));
+  assert.ok(statements.some((sql) => sql.includes("CREATE TABLE IF NOT EXISTS smartstock_staff_accounts")));
   assert.equal(statements.some((sql) => sql.includes("CREATE TABLE items")), false);
   assert.ok(statements.some((sql) => sql.includes("INSERT INTO smartstock_schema_migrations")));
   assert.ok(statements.includes("COMMIT"));
 });
 
-test("store transactions commit on success and roll back callback failures", async () => {
+test("configured store transactions commit on success and roll back callback failures", async () => {
   const statements = [];
   const controlQueries = [];
   const service = createStoreDatabaseService({
     controlQuery: async (sql) => {
       controlQueries.push(sql);
-      if (sql.includes("SELECT ciphertext")) return { rows: [] };
+      if (sql.includes("FROM smartstock_admin_database_configs")) return { rows: [] };
+      if (sql.includes("FROM smartstock_tenant_database_configs")) {
+        return {
+          rows: [{
+            ciphertext: "postgresql://store-user:store-password@8.8.8.8:5432/store-1",
+            iv: "",
+            auth_tag: "",
+            schema_version: null,
+          }],
+        };
+      }
       return { rows: [] };
     },
-    controlPool: () => ({
+    decrypt: ({ ciphertext }) => ciphertext,
+    lookupHost: async () => [{ address: "8.8.8.8" }],
+    PoolClass: class FakePool {
+      on() {}
+
       async connect() {
         return {
-          async query(sql) {
+          async query(sql, params = []) {
             statements.push(sql);
+            if (sql.includes("to_regclass('public.smartstock_schema_migrations')")) {
+              return { rows: [{ table_name: "smartstock_schema_migrations" }] };
+            }
+            if (sql.includes("SELECT version FROM smartstock_schema_migrations")) {
+              return { rows: [] };
+            }
+            if (sql.includes("to_regclass($1)")) {
+              return { rows: [{ table_name: params[0] }] };
+            }
+            if (sql.includes("information_schema.tables")) return { rows: [] };
             return { rows: [] };
           },
           release() {},
         };
-      },
-    }),
+      }
+
+      async end() {}
+    },
   });
 
   await service.withStoreTransaction("admin-1", "store-1", async (client) => {
@@ -234,17 +292,14 @@ test("store transactions commit on success and roll back callback failures", asy
     /restore failed/
   );
 
-  assert.deepEqual(statements, [
+  assert.deepEqual(statements.slice(-5), [
     "BEGIN",
     "INSERT INTO items",
     "COMMIT",
     "BEGIN",
     "ROLLBACK",
   ]);
-  assert.equal(
-    controlQueries.filter((sql) => sql.includes("CREATE TABLE IF NOT EXISTS smartstock_expenses")).length,
-    1
-  );
+  assert.equal(controlQueries.includes("INSERT INTO items"), false);
 });
 
 test("one administrator database pool serves every store owned by that admin", async () => {
@@ -252,14 +307,20 @@ test("one administrator database pool serves every store owned by that admin", a
   const pools = [];
   const endedPools = [];
   const configs = new Map([
-    ["admin-1", JSON.stringify({
-      connectionString: "postgresql://store-user:store-password@8.8.8.8:5432/admin-1",
-      caCertificate: null,
-    })],
-    ["admin-2", JSON.stringify({
-      connectionString: "postgresql://store-user:store-password@8.8.8.8:5432/admin-2",
-      caCertificate: null,
-    })],
+    ["admin-1", {
+      ciphertext: JSON.stringify({
+        connectionString: "postgresql://store-user:store-password@8.8.8.8:5432/admin-1",
+        caCertificate: null,
+      }),
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    }],
+    ["admin-2", {
+      ciphertext: JSON.stringify({
+        connectionString: "postgresql://store-user:store-password@8.8.8.8:5432/admin-2",
+        caCertificate: null,
+      }),
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    }],
   ]);
   const service = createStoreDatabaseService({
     controlQuery: async (sql, params = []) => {
@@ -268,10 +329,11 @@ test("one administrator database pool serves every store owned by that admin", a
         const config = configs.get(params[0]);
         return {
           rows: config ? [{
-            ciphertext: config,
+            ciphertext: config.ciphertext,
             iv: "",
             auth_tag: "",
             schema_version: null,
+            updated_at: config.updatedAt,
           }] : [],
         };
       }
@@ -339,11 +401,13 @@ test("one administrator database pool serves every store owned by that admin", a
     false,
   );
 
-  configs.set("admin-1", JSON.stringify({
-    connectionString: "postgresql://store-user:store-password@8.8.8.8:5432/admin-1-updated",
-    caCertificate: null,
-  }));
-  await service.invalidateAdminPools("admin-1");
+  configs.set("admin-1", {
+    ciphertext: JSON.stringify({
+      connectionString: "postgresql://store-user:store-password@8.8.8.8:5432/admin-1-updated",
+      caCertificate: null,
+    }),
+    updatedAt: "2026-12-10T00:01:00.000Z",
+  });
   const updatedStore = await service.queryForStore("admin-1", "store-1", "SELECT database");
 
   assert.equal(updatedStore.rows[0].database, "admin-1-updated");
@@ -366,13 +430,75 @@ test("custom administrator CA retains TLS certificate verification", async () =>
 
   const pool = await service.createVerifiedPool(
     "postgresql://store-user:store-password@db.example.test:5432/storedb",
-    rootCertificates[0],
+    testCaCertificate,
   );
 
   assert.equal(createdOptions.ssl.rejectUnauthorized, true);
   assert.equal(createdOptions.ssl.servername, "db.example.test");
-  assert.ok(createdOptions.ssl.ca.includes(rootCertificates[0].trim()));
+  assert.ok(createdOptions.ssl.ca.includes(testCaCertificate.trim()));
   assert.ok(pool);
+});
+
+test("legacy per-store profiles load their encrypted CA for TLS connections", async () => {
+  let createdOptions;
+  const service = createStoreDatabaseService({
+    controlQuery: async (sql) => {
+      if (sql.includes("FROM smartstock_admin_database_configs")) {
+        return { rows: [] };
+      }
+      if (sql.includes("FROM smartstock_tenant_database_configs")) {
+        return {
+          rows: [{
+            ciphertext: JSON.stringify({
+              connectionString: "postgresql://store-user:store-password@db.example.test:5432/storedb",
+              caCertificate: testCaCertificate,
+            }),
+            iv: "",
+            auth_tag: "",
+            schema_version: null,
+          }],
+        };
+      }
+      return { rows: [] };
+    },
+    decrypt: ({ ciphertext }) => ciphertext,
+    lookupHost: async () => [{ address: "8.8.8.8" }],
+    PoolClass: class FakePool {
+      constructor(options) {
+        createdOptions = options;
+      }
+
+      on() {}
+
+      async connect() {
+        return {
+          async query(sql) {
+            if (sql.includes("to_regclass($1)")) {
+              return { rows: [{ table_name: "public.items" }] };
+            }
+            if (sql.includes("to_regclass('public.smartstock_schema_migrations')")) {
+              return { rows: [{ table_name: null }] };
+            }
+            if (sql.includes("information_schema.tables")) return { rows: [] };
+            return { rows: [] };
+          },
+          release() {},
+        };
+      }
+
+      async query() {
+        return { rows: [{ connected: true }] };
+      }
+
+      async end() {}
+    },
+  });
+
+  const result = await service.queryForStore("admin-1", "store-1", "SELECT tenant");
+
+  assert.equal(result.rows[0].connected, true);
+  assert.equal(createdOptions.ssl.rejectUnauthorized, true);
+  assert.ok(createdOptions.ssl.ca.includes(testCaCertificate.trim()));
 });
 
 test("configured administrator database failures do not fall through to another database", async () => {
