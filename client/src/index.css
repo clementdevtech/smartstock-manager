@@ -6,6 +6,9 @@
 /* --- SHADCN VARIABLE THEME (FULLY MODIFIED THEME PALETTE) --- */
 @layer base {
   :root {
+    --app-safe-area-top: env(safe-area-inset-top, 0px);
+    --app-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+
     /* Light Mode */
     --background: 210 40% 98%;             /* soft gray-blue */
     --foreground: 215 25% 15%;             /* dark slate */
@@ -84,6 +87,11 @@
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
   }
+
+  :root.android-native-insets {
+    --app-safe-area-top: 0px;
+    --app-safe-area-bottom: 0px;
+  }
 }
 
 /* --- GLOBAL STYLES --- */
@@ -109,17 +117,17 @@ html,
 }
 
 .mobile-app-header {
-  min-height: calc(4rem + env(safe-area-inset-top) + 0.5rem);
-  padding-top: calc(env(safe-area-inset-top) + 0.5rem);
+  min-height: calc(4rem + var(--app-safe-area-top) + 0.5rem);
+  padding-top: calc(var(--app-safe-area-top) + 0.5rem);
   padding-bottom: 0.5rem;
 }
 
 .mobile-bottom-nav {
-  padding-bottom: env(safe-area-inset-bottom);
+  padding-bottom: var(--app-safe-area-bottom);
 }
 
 .app-shell-content {
-  padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+  padding-bottom: calc(4rem + var(--app-safe-area-bottom));
 }
 
 @media (min-width: 1024px) {
@@ -132,7 +140,7 @@ html,
   min-width: 0;
   max-width: 100%;
   overflow-x: clip;
-  padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+  padding-bottom: max(1.5rem, var(--app-safe-area-bottom));
 }
 
 .app-main > * {
