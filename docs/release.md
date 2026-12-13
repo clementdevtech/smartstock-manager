@@ -16,7 +16,8 @@ aligned with the `engines` fields in the root and backend package manifests.
 
 Before tagging, confirm that production PostgreSQL is connected, the signed APK
 is ready for the configured download URL, the Android signing secrets are set,
-and release QA is complete. Production dependency audits are required to pass.
+the Cloudflare Pages deployment credentials are set, and release QA is complete.
+Production dependency audits are required to pass.
 The full desktop audit currently reports issues in the Electron packaging
 toolchain; review those findings before release and do not apply
 `npm audit fix --force` blindly.
@@ -30,20 +31,23 @@ toolchain; review those findings before release and do not apply
    - `ANDROID_KEY_ALIAS`
    - `ANDROID_KEYSTORE_PASSWORD`
    - `ANDROID_KEY_PASSWORD`
+   - `CLOUDFLARE_API_TOKEN` (Cloudflare API token with Pages write permission)
+   - `CLOUDFLARE_ACCOUNT_ID` (Cloudflare account ID)
 3. Configure `VITE_PUBLIC_SITE_URL` to the HTTPS website origin and
    `VITE_ANDROID_APP_URL` to its exact
    `/downloads/smartstock.apk` path. The default approved site is
    `https://smartstock-manager.pages.dev`.
-4. Create the version tag for the approved release (the current desktop
-   package version is `1.2.9`). The workflow builds and verifies a
-   signed Android App Bundle and APK, calculates SHA-256 checksums, and stores
-   those files plus `latest.json` as a CI artifact. The manifest contains the
-   package version, APK URL, and SHA-256 checksum. No deployment or store
-   publishing happens automatically.
-5. After release checks pass and distribution is approved, upload the signed
-   APK to the website at `/downloads/smartstock.apk` and redeploy the download
-   landing page at `/download/`. Also publish the artifact's `latest.json`
-   unchanged at `/download/latest.json`. The Android app checks that manifest
+4. A branch `workflow_dispatch` builds QA artifacts only and does not deploy
+   the website. On an approved version tag, the release workflow builds and
+   verifies the signed Android App Bundle and APK, creates a checksum manifest,
+   builds the production Pages site, and places the APK and manifest at
+   `/downloads/smartstock.apk` and `/download/latest.json`. It deploys the
+   static site to the Cloudflare Pages project `smartstock-manager`, then
+   verifies the public page, APK MIME type, manifest, and checksum before
+   publishing the Windows/Linux desktop release. It requires the Cloudflare
+   credentials above. It does not publish to Google Play.
+5. After the tag workflow succeeds, verify the Android release and installation
+   behavior on a phone. The Android app checks the public manifest
    on launch, then every six hours and when returning to the foreground. It
    downloads only a newer version from the approved HTTPS origin and verifies
    its SHA-256 before opening Android's package installer. The user must
@@ -53,6 +57,12 @@ toolchain; review those findings before release and do not apply
    release key and a strictly increasing version code. The QR code points to
    the download page; it is not a working APK download until the APK is hosted.
    The AAB can be submitted to Play Console separately when explicitly approved.
+
+The original signing key for older website-sideloaded APKs was unavailable, so
+the 1.2.9 signing key is a new identity. Existing installations signed by the
+old key cannot update in place; users may need to back up any device-only data,
+uninstall the old app, and install the new APK. Keep the 1.2.9 keystore backed
+up securely and use this exact key for every subsequent APK.
 
 The Android application ID is `com.smartstock.manager`. Version codes increase
 with each workflow run. Reuse the same upload key for subsequent releases.
@@ -206,7 +216,7 @@ git tag -a v1.2.9 -m "SmartStock POS 1.2.9"
 git push origin v1.2.9
 ```
 
-Android artifacts are uploaded as CI artifacts, not attached to the desktop
-GitHub Release. After validation, publish the signed APK and generated
-`latest.json` to the website paths described above. Never distribute the debug
-APK.
+The signed Android artifacts remain available as CI artifacts and are not
+attached to the desktop GitHub Release. The tag workflow deploys the signed APK
+and generated `latest.json` to Cloudflare Pages, then checks the public routes
+and checksum before desktop publication. Never distribute the debug APK.

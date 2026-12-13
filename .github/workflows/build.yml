@@ -31,6 +31,8 @@ jobs:
         run: npm test --prefix client
       - name: Run backend tests
         run: npm test --prefix server
+      - name: Test release asset preparation
+        run: node --test scripts/prepare-pages-release.test.mjs scripts/validate-client-assets.test.mjs scripts/create-android-update-manifest.test.mjs
       - name: Run client lint
         run: npm run lint --prefix client
       - name: Audit production dependencies
@@ -157,6 +159,15 @@ jobs:
           ANDROID_VERSION_NAME: ${{ steps.version.outputs.name }}
           VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
         run: node scripts/create-android-update-manifest.mjs
+      - name: Build Cloudflare Pages website
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
+          VITE_ANDROID_APP_URL: ${{ vars.VITE_ANDROID_APP_URL }}
+          VITE_ASSET_BASE: /
+        run: npm run build:client
+      - name: Add and verify signed APK and manifest in Pages output
+        run: node scripts/prepare-pages-release.mjs
       - name: Store validated Android bundle as a CI artifact
         uses: actions/upload-artifact@v4
         with:
@@ -167,6 +178,13 @@ jobs:
             android/app/build/outputs/apk/release/app-release.apk
             android/app/build/outputs/apk/release/app-release.apk.sha256
             android/app/build/outputs/apk/release/latest.json
+          if-no-files-found: error
+      - name: Store Cloudflare Pages production site as a CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartstock-pages-${{ steps.version.outputs.name }}
+          path: client/dist/
+          include-hidden-files: true
           if-no-files-found: error
 
   build:
@@ -275,9 +293,51 @@ jobs:
           name: smartstock-${{ runner.os }}-${{ steps.version.outputs.name }}
           path: dist/
 
+  deploy-pages:
+    if: github.ref_type == 'tag'
+    needs: [preflight, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Download verified Cloudflare Pages site
+        uses: actions/download-artifact@v4
+        with:
+          name: smartstock-pages-${{ steps.version.outputs.name }}
+          path: pages-site
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify Cloudflare credentials are configured
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo "::error::Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID before tagging a release."
+            exit 1
+          fi
+      - name: Deploy production website and Android update files
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 pages deploy pages-site --project-name=smartstock-manager --branch=main
+      - name: Verify public download page, APK MIME, manifest, and checksum
+        env:
+          VITE_PUBLIC_SITE_URL: ${{ vars.VITE_PUBLIC_SITE_URL }}
+        run: node scripts/check-public-pages-release.mjs
+
   publish:
     if: github.ref_type == 'tag'
-    needs: [preflight, android, build]
+    needs: [preflight, android, build, deploy-pages]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -21,7 +21,7 @@ export function validateClientAssets(outputDirectory = resolve("client/dist")) {
       return;
     }
 
-    const filePath = resolve(root, relativePath);
+    const filePath = resolve(root, relativePath.replace(/^\/+/, ""));
     const fromRoot = relative(root, filePath);
     if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
       missing.push(`${source}: asset escapes build directory (${relativePath})`);

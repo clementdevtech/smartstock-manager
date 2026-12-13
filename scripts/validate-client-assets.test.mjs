@@ -42,6 +42,26 @@ test("validates HTML assets and static and lazy Vite manifest output", (t) => {
   assert.equal(validateClientAssets(root).assetCount, 2);
 });
 
+test("validates root-relative assets for static website builds", (t) => {
+  const root = makeBuild();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "index.html"), `
+    <script type="module" src="/assets/index.js"></script>
+    <link rel="stylesheet" href="/assets/index.css">
+    <link rel="icon" href="/logo.png">
+  `);
+
+  assert.equal(validateClientAssets(root).assetCount, 2);
+});
+
+test("rejects root-relative assets that escape the build directory", (t) => {
+  const root = makeBuild();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "index.html"), '<script src="/../outside.js"></script>');
+
+  assert.throws(() => validateClientAssets(root), /asset escapes build directory/);
+});
+
 test("rejects a stale HTML asset reference", (t) => {
   const root = makeBuild();
   t.after(() => rmSync(root, { recursive: true, force: true }));

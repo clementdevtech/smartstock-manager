@@ -21,7 +21,7 @@ export default defineConfig(({ mode, command }) => {
 
   return {
     /* 🔥 CRITICAL FIX FOR ELECTRON */
-    base: "./",
+    base: env.VITE_ASSET_BASE || "./",
 
     plugins: [react(), contentSecurityPolicy],
 
