@@ -17,6 +17,30 @@ jobs:
         run: |
           echo "::error::Set VITE_API_URL, VITE_PUBLIC_SITE_URL, and VITE_ANDROID_APP_URL in GitHub Actions variables."
           exit 1
+      - name: Verify Cloudflare credentials are configured
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo "::error::Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID before running release validation."
+            exit 1
+          fi
+      - name: Require release notes for version tags
+        if: github.ref_type == 'tag'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must use the vMAJOR.MINOR.PATCH format."
+            exit 1
+          fi
+          if [[ ! -s "docs/releases/${RELEASE_TAG}.md" ]]; then
+            echo "::error::Add docs/releases/${RELEASE_TAG}.md before publishing this release."
+            exit 1
+          fi
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -315,16 +339,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Verify Cloudflare credentials are configured
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        shell: bash
-        run: |
-          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
-            echo "::error::Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID before tagging a release."
-            exit 1
-          fi
       - name: Deploy production website and Android update files
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -342,6 +356,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
       - name: Resolve release version
         id: version
         shell: bash
@@ -370,6 +386,24 @@ jobs:
           test -s "release-assets/linux/SmartStock-POS-${VERSION}-x86_64.AppImage"
           test -s "release-assets/linux/SmartStock-POS-${VERSION}-amd64.deb"
           test -s "release-assets/linux/SHA256SUMS-linux"
+          cp "release-assets/windows/SmartStock-POS-Setup-${VERSION}-x64.exe" \
+            release-assets/windows/SmartStock-POS-Windows-Setup.exe
+          cp "release-assets/linux/SmartStock-POS-${VERSION}-x86_64.AppImage" \
+            release-assets/linux/SmartStock-POS-Linux-x86_64.AppImage
+          cp "release-assets/linux/SmartStock-POS-${VERSION}-amd64.deb" \
+            release-assets/linux/SmartStock-POS-Linux-amd64.deb
+          (
+            cd release-assets/windows
+            sha256sum SmartStock-POS-Windows-Setup.exe > SmartStock-POS-Windows-Setup.exe.sha256
+          )
+          (
+            cd release-assets/linux
+            sha256sum SmartStock-POS-Linux-x86_64.AppImage > SmartStock-POS-Linux-x86_64.AppImage.sha256
+            sha256sum SmartStock-POS-Linux-amd64.deb > SmartStock-POS-Linux-amd64.deb.sha256
+          )
+          test -s "release-assets/windows/SmartStock-POS-Windows-Setup.exe"
+          test -s "release-assets/linux/SmartStock-POS-Linux-x86_64.AppImage"
+          test -s "release-assets/linux/SmartStock-POS-Linux-amd64.deb"
 
       - name: Publish desktop GitHub Release
         env:
@@ -381,12 +415,17 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "SmartStock POS ${VERSION}" \
-            --generate-notes \
+            --notes-file "docs/releases/${GITHUB_REF_NAME}.md" \
             release-assets/windows/SmartStock-POS-Setup-*.exe \
+            release-assets/windows/SmartStock-POS-Windows-Setup.exe \
             release-assets/windows/*.blockmap \
             release-assets/windows/latest.yml \
             release-assets/windows/*.sha256 \
-            release-assets/linux/SmartStock-POS-*.AppImage \
-            release-assets/linux/SmartStock-POS-*.deb \
+            release-assets/linux/SmartStock-POS-${VERSION}-x86_64.AppImage \
+            release-assets/linux/SmartStock-POS-${VERSION}-amd64.deb \
+            release-assets/linux/SmartStock-POS-Linux-x86_64.AppImage \
+            release-assets/linux/SmartStock-POS-Linux-x86_64.AppImage.sha256 \
+            release-assets/linux/SmartStock-POS-Linux-amd64.deb \
+            release-assets/linux/SmartStock-POS-Linux-amd64.deb.sha256 \
             release-assets/linux/latest-linux.yml \
             release-assets/linux/SHA256SUMS-linux

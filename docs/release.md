@@ -84,6 +84,13 @@ version tag until testing and distribution are approved.
 Windows NSIS and Linux AppImage and Debian `.deb` installs use
 `electron-updater` with the published GitHub Release metadata. Installing a
 Linux `.deb` update may require the user's operating-system authorization.
+Each desktop release keeps the versioned installer filenames used by the
+updater and also publishes fixed-name Windows/Linux installer copies for
+external website buttons. The fixed-name copies have separate SHA-256 files;
+they are intended for direct downloads and do not replace updater metadata.
+Use [the external-site link guide](./website-download-links.md) for the public
+URLs. Those direct links become available after a release containing the
+fixed-name assets is published.
 macOS distribution and updates remain deferred and will require appropriate
 signing and notarization. Installers are unsigned without platform signing certificates.
 Windows users may see SmartScreen warnings, and macOS users may need to
@@ -191,9 +198,13 @@ signatures.
 
 ## Staging and publishing commands
 
-First review the worktree and commit only the intended release changes. This
-repository currently has many modified files; inspect them individually and do
-not use `git add -A` without checking for local environment files, keys, or
+Every version tag must include a user-facing
+`docs/releases/vMAJOR.MINOR.PATCH.md` release note. The workflow checks for the
+file and publishes it as the GitHub Release description. Keep the
+[release index](./releases/README.md) current as part of the same change.
+
+Review the worktree and commit only the intended release changes. Inspect
+changed files before staging; do not use `git add -A` without checking for
 generated artifacts.
 
 ```sh
@@ -219,4 +230,6 @@ git push origin v1.2.9
 The signed Android artifacts remain available as CI artifacts and are not
 attached to the desktop GitHub Release. The tag workflow deploys the signed APK
 and generated `latest.json` to Cloudflare Pages, then checks the public routes
-and checksum before desktop publication. Never distribute the debug APK.
+and checksum before desktop publication. It publishes the version notes,
+versioned desktop artifacts, fixed-name download copies, and checksums to the
+GitHub Release. Never distribute the debug APK.
