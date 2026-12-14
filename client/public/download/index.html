@@ -3,27 +3,148 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Download SmartStock for Android." />
-    <title>Download SmartStock for Android</title>
+    <meta
+      name="description"
+      content="Download SmartStock for Android, Windows, or Linux. Find installation notes and official release links."
+    />
+    <meta name="theme-color" content="#f1f5f9" />
+    <title>Download SmartStock for Android, Windows, and Linux</title>
     <style>
-      :root { color-scheme: light; font-family: system-ui, sans-serif; }
-      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f1f5f9; color: #0f172a; }
-      main { box-sizing: border-box; width: min(100% - 32px, 480px); padding: 32px; border-radius: 24px; background: white; box-shadow: 0 16px 48px #0f172a1a; text-align: center; }
-      img { width: 64px; height: 64px; object-fit: contain; }
-      h1 { margin: 20px 0 8px; font-size: 1.7rem; }
-      p { color: #475569; line-height: 1.6; }
-      a { display: inline-block; margin-top: 16px; padding: 13px 20px; border-radius: 12px; background: #059669; color: white; font-weight: 700; text-decoration: none; }
-      a:hover { background: #047857; }
-      small { display: block; margin-top: 20px; color: #64748b; line-height: 1.5; }
+      :root {
+        color-scheme: light;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: #0f172a;
+        background: #f1f5f9;
+      }
+
+      * { box-sizing: border-box; }
+      body { margin: 0; min-width: 320px; }
+      main { width: min(100% - 32px, 1080px); margin: 0 auto; padding: 48px 0; }
+      header, footer { text-align: center; }
+      header img { width: 64px; height: 64px; object-fit: contain; }
+      h1 { margin: 16px 0 8px; font-size: clamp(1.8rem, 5vw, 2.5rem); }
+      header p, .intro, .card p, footer p { color: #475569; line-height: 1.6; }
+      .intro { max-width: 660px; margin: 0 auto; }
+      .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; margin-top: 36px; }
+      .card { display: flex; flex-direction: column; padding: 24px; border: 1px solid #dbe3ee; border-radius: 20px; background: #fff; box-shadow: 0 12px 32px #0f172a0b; }
+      .card h2 { margin: 0; font-size: 1.35rem; }
+      .platform { margin: 6px 0 12px; color: #64748b; font-size: 0.9rem; }
+      .card p { margin: 0 0 14px; font-size: 0.95rem; }
+      .actions { display: grid; gap: 10px; margin-top: auto; padding-top: 8px; }
+      .button { display: block; padding: 12px 16px; border-radius: 11px; background: #047857; color: #fff; font-weight: 700; text-align: center; text-decoration: none; }
+      .button:hover { background: #065f46; }
+      .button.secondary { border: 1px solid #cbd5e1; background: #fff; color: #0f172a; }
+      .button.secondary:hover { background: #f8fafc; }
+      .notice { margin-top: 28px; padding: 18px 20px; border: 1px solid #fcd34d; border-radius: 14px; background: #fffbeb; color: #78350f; line-height: 1.6; }
+      .notice strong { display: block; margin-bottom: 4px; }
+      footer { margin-top: 32px; }
+      footer a, .guide { color: #047857; font-weight: 650; }
+      footer p { margin: 8px 0; }
+
+      @media (max-width: 800px) {
+        .cards { grid-template-columns: 1fr 1fr; }
+      }
+      @media (max-width: 560px) {
+        main { padding: 32px 0; }
+        .cards { grid-template-columns: 1fr; gap: 14px; margin-top: 26px; }
+        .card { padding: 20px; }
+      }
     </style>
   </head>
   <body>
     <main>
-      <img src="../logo.png" alt="SmartStock" />
-      <h1>SmartStock for Android</h1>
-      <p>Download the Android app to use SmartStock on your phone.</p>
-      <a href="../downloads/smartstock.apk" download>Download Android app</a>
-      <small>Only install SmartStock apps downloaded from the official SmartStock website.</small>
+      <header>
+        <img src="../logo.png" alt="SmartStock" />
+        <h1>Download SmartStock</h1>
+        <p class="intro">
+          Choose the official SmartStock app for your device. Each option below
+          includes installation notes and a link to its user guide.
+        </p>
+      </header>
+
+      <section aria-label="SmartStock downloads" class="cards">
+        <article class="card">
+          <h2>Android</h2>
+          <div class="platform">Android phone or tablet · APK</div>
+          <p>
+            Install the SmartStock Android app and receive update prompts inside
+            the app. Android asks you to approve each sideloaded update.
+          </p>
+          <div class="actions">
+            <a class="button" download href="../downloads/smartstock.apk">Download Android APK</a>
+            <a class="button secondary" href="https://github.com/clementdevtech/smartstock-manager/blob/main/docs/apps/android.md">
+              Android installation guide
+            </a>
+          </div>
+        </article>
+
+        <article class="card">
+          <h2>Windows</h2>
+          <div class="platform">64-bit Windows · Installer</div>
+          <p>
+            Install SmartStock POS on a Windows computer. Windows may show a
+            SmartScreen warning because the installer is not code-signed.
+          </p>
+          <div class="actions">
+            <a
+              class="button"
+              href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Windows-Setup.exe"
+            >
+              Download for Windows
+            </a>
+            <a class="button secondary" href="https://github.com/clementdevtech/smartstock-manager/blob/main/docs/apps/windows.md">
+              Windows installation guide
+            </a>
+          </div>
+        </article>
+
+        <article class="card">
+          <h2>Linux</h2>
+          <div class="platform">64-bit x86_64 · AppImage or Debian package</div>
+          <p>
+            Choose AppImage for a portable app, or the .deb package for
+            Debian- and Ubuntu-based systems. The AppImage may need execute
+            permission before it opens.
+          </p>
+          <div class="actions">
+            <a
+              class="button"
+              href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Linux-x86_64.AppImage"
+            >
+              Download Linux AppImage
+            </a>
+            <a
+              class="button secondary"
+              href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Linux-amd64.deb"
+            >
+              Download Linux .deb
+            </a>
+            <a class="guide" href="https://github.com/clementdevtech/smartstock-manager/blob/main/docs/apps/linux.md">
+              Linux installation guide
+            </a>
+          </div>
+        </article>
+      </section>
+
+      <aside class="notice" aria-label="Android upgrade information">
+        <strong>Important Android upgrade information</strong>
+        SmartStock versions earlier than 1.2.9 use a different signing key and
+        cannot update in place. Back up phone-only data, uninstall the old app,
+        and install the new APK from this official page. Versions 1.2.9 and
+        later can update normally.
+      </aside>
+
+      <footer>
+        <p>
+          <a href="https://github.com/clementdevtech/smartstock-manager/releases/latest">
+            View latest release notes and checksums
+          </a>
+        </p>
+        <p>
+          <a href="https://smartstock-manager.pages.dev/">Open SmartStock in a browser</a>
+        </p>
+        <p>Download SmartStock only from this official page or the linked GitHub releases.</p>
+      </footer>
     </main>
   </body>
 </html>

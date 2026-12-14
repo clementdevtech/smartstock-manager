@@ -1,12 +1,13 @@
 # SmartStock release history
 
 This index records the SmartStock versions that have a Git tag, plus the
-prepared 1.2.9 release notes. Use each version's GitHub Release page for its
+prepared 1.2.10 release notes. Use each version's GitHub Release page for its
 original installer files and checksums.
 
 | Version | Status | User-facing summary |
 | --- | --- | --- |
-| [1.2.9](./v1.2.9.md) | Prepared; not published | Guided workflows, database setup improvements, Android update delivery, Windows/Linux packaging |
+| [1.2.10](./v1.2.10.md) | Prepared; not published | Cross-platform download page and refreshed Android, Windows, and Linux packages |
+| [1.2.9](./v1.2.9.md) | Released | Guided workflows, database setup improvements, Android update delivery, Windows/Linux packaging |
 | [1.2.7](./v1.2.7.md) | Released | Database code update; original notes do not describe user-facing changes |
 | [1.2.6](./v1.2.6.md) | Released | Faster barcode scanning, startup/update reliability, safer SQLite timestamp migration |
 | [1.2.5](./v1.2.5.md) | Released | More reliable desktop startup and inventory form handling |

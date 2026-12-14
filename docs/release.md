@@ -22,6 +22,14 @@ The full desktop audit currently reports issues in the Electron packaging
 toolchain; review those findings before release and do not apply
 `npm audit fix --force` blindly.
 
+Before pushing a release commit to `main`, disable automatic production
+deployments for the Pages project's production branch in Cloudflare under
+**Workers & Pages > smartstock-manager > Settings > Build > Branch control**.
+The tag workflow deploys the complete site, including the signed APK and update
+manifest. An automatic Git deployment could replace it with a site missing
+those release files. Keep automatic production deployments disabled so the tag
+workflow remains the authoritative production deployment.
+
 ## Android closed testing
 
 1. Create a Play App Signing upload key and back it up securely. Do not commit
@@ -72,7 +80,7 @@ apps and updates submitted from August 31, 2026 onward
 
 ## Desktop releases
 
-For version 1.2.9, the same version tag builds Windows and Linux installers.
+For version 1.2.10, the same version tag builds Windows and Linux installers.
 macOS packaging is intentionally deferred and is not included in the release
 workflow or GitHub Release assets. After the preflight, Android, and desktop
 builds succeed, a tag run publishes the Windows and Linux installers, updater
@@ -220,11 +228,11 @@ checksums, platform builds, and device QA before publishing.
 
 Pushing a version tag automatically publishes the desktop installers to a
 GitHub Release. For the current package version, the tag would be
-`v1.2.9`; run these commands only after the release commit is approved:
+`v1.2.10`; run these commands only after the release commit is approved:
 
 ```sh
-git tag -a v1.2.9 -m "SmartStock POS 1.2.9"
-git push origin v1.2.9
+git tag -a v1.2.10 -m "SmartStock POS 1.2.10"
+git push origin v1.2.10
 ```
 
 The signed Android artifacts remain available as CI artifacts and are not

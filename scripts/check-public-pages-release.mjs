@@ -40,9 +40,18 @@ const landingPage = await fetchWithRetry("/download/");
 const landingHtml = await landingPage.text();
 if (
   !landingPage.headers.get("content-type")?.includes("text/html") ||
-  !landingHtml.includes("<title>Download SmartStock for Android</title>")
+  !landingHtml.includes("<title>Download SmartStock for Android, Windows, and Linux</title>")
 ) {
-  throw new Error("The public /download/ route is not serving the Android download page.");
+  throw new Error("The public /download/ route is not serving the cross-platform download page.");
+}
+const requiredDownloadLinks = [
+  'href="../downloads/smartstock.apk"',
+  'href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Windows-Setup.exe"',
+  'href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Linux-x86_64.AppImage"',
+  'href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Linux-amd64.deb"',
+];
+if (requiredDownloadLinks.some((link) => !landingHtml.includes(link))) {
+  throw new Error("The public download page is missing one or more platform download links.");
 }
 
 const manifestResponse = await fetchWithRetry("/download/latest.json", {

@@ -30,9 +30,9 @@ page. Do not install an APK received through an unknown file-sharing link.
 
 ## Important: older installations
 
-The release signing key used for earlier website-sideloaded APKs is unavailable.
-Version 1.2.9 uses a new signing identity. Android will not install that version
-over an older APK signed by the previous key.
+The release signing key used for website-sideloaded APKs before version 1.2.9
+is unavailable. Version 1.2.9 introduced a new signing identity. Android will
+not install version 1.2.9 or later over an APK signed by the previous key.
 
 Before upgrading an old installation:
 
@@ -64,9 +64,9 @@ store database is required for normal use.
 - **Android blocks installation:** confirm the APK came from the official
   SmartStock site, allow installs for that trusted source in Android Settings,
   then reopen the installer.
-- **Update installation is rejected:** the installed copy may use the older
-  signing key. Back up device-only data, uninstall it, and install the new
-  official APK.
+- **Update installation is rejected:** if the installed copy is older than
+  1.2.9, it may use the previous signing key. Back up device-only data,
+  uninstall it, and install the new official APK.
 - **Update check or download fails:** check the phone's internet connection,
   reopen SmartStock, and retry. Do not bypass the checksum or install an
   unverified APK.

@@ -14,7 +14,7 @@ and social posts.
 | Platform | Link |
 | --- | --- |
 | SmartStock web app | <https://smartstock-manager.pages.dev/> |
-| Android information and install page | <https://smartstock-manager.pages.dev/download/> |
+| Android, Windows, and Linux download hub | <https://smartstock-manager.pages.dev/download/> |
 | Android APK file | <https://smartstock-manager.pages.dev/downloads/smartstock.apk> |
 | Windows/Linux release page | <https://github.com/clementdevtech/smartstock-manager/releases/latest> |
 | Windows x64 installer | <https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Windows-Setup.exe> |
@@ -23,13 +23,12 @@ and social posts.
 | User guides and release history | <https://github.com/clementdevtech/smartstock-manager/tree/main/docs> |
 
 The stable Windows and Linux URLs rely on fixed-name copies attached to each
-new GitHub Release. They become usable after a release containing those assets
-is published. Older releases do not have these fixed-name copies; until the
-next release succeeds, link desktop users to the Releases page.
+GitHub Release from version 1.2.9 onward. The links resolve to the latest
+published release containing those assets.
 
 The Android paths are also stable, but the APK and manifest are deployed by
-the version-tag workflow. Do not advertise them as working until the first
-Cloudflare Pages release deployment has passed its public verification step.
+the version-tag workflow. They are live after the 1.2.9 Cloudflare Pages
+release deployment and public verification.
 
 ## Copy-and-paste HTML
 
@@ -94,8 +93,9 @@ separate process to replace them for every release.
    the expected app or release page.
 3. Confirm the download page displays the release version and installation
    instructions.
-4. Keep Android's signing-key migration warning visible: an older sideloaded
-   install may need a backup and reinstall before it can use the new release.
+4. Keep Android's signing-key migration warning visible: installs older than
+   1.2.9 may need a backup and reinstall; versions 1.2.9 and later update
+   normally.
 5. Link to the official HTTPS download locations. Do not use CI artifact URLs;
    they are temporary and intended for QA, not public distribution.
 
