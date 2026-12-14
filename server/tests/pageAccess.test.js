@@ -88,11 +88,25 @@ test("staff without a mapped page permission cannot access unclassified APIs", (
     method: "GET",
     user: { role: "employee", permissions: ["pos"] },
   });
+  const biometricEligibility = checkAccess({
+    baseUrl: "/api/auth",
+    path: "/biometric-eligibility",
+    method: "GET",
+    user: { role: "employee", permissions: ["pos"] },
+  });
+  const managerPolicy = checkAccess({
+    baseUrl: "/api/auth",
+    path: "/employee-biometric-policy",
+    method: "PUT",
+    user: { role: "store_manager", permissions: ["dashboard"] },
+  });
 
   assert.equal(denied.nextCalled, false);
   assert.equal(denied.res.statusCode, 403);
   assert.equal(accountRoute.nextCalled, true);
   assert.equal(storeSetupRoute.nextCalled, true);
+  assert.equal(biometricEligibility.nextCalled, true);
+  assert.equal(managerPolicy.nextCalled, true);
 });
 
 test("superadmins reach super-admin route guards but not store workspace APIs", () => {
@@ -108,8 +122,15 @@ test("superadmins reach super-admin route guards but not store workspace APIs", 
     method: "GET",
     user: { role: "superadmin", permissions: [] },
   });
+  const biometricEligibility = checkAccess({
+    baseUrl: "/api/auth",
+    path: "/biometric-eligibility",
+    method: "GET",
+    user: { role: "superadmin", permissions: [] },
+  });
 
   assert.equal(superAdminRoute.nextCalled, true);
   assert.equal(storeSettingsRoute.nextCalled, false);
   assert.equal(storeSettingsRoute.res.statusCode, 403);
+  assert.equal(biometricEligibility.nextCalled, true);
 });

@@ -1,7 +1,12 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta
+  http-equiv="Content-Security-Policy"
+  content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"
+>
 <title>SmartStock Updater</title>
 
 <style>
@@ -119,87 +124,110 @@ Checking for updates...
 <div class="bar" id="bar"></div>
 </div>
 
-<div class="status" id="status"></div>
+<div class="status" id="status" role="status" aria-live="polite"></div>
 
 <div class="notes" id="notes"></div>
 
-<button id="install" style="display:none;">Install Update</button>
-<button id="restart" class="secondary" style="display:none;">Restart Now</button>
+<button id="restart" style="display:none;">Restart to Install Update</button>
+<button id="check-again" class="secondary" style="display:none;">Check Again</button>
 
 </div>
 
 <script>
-
-const { ipcRenderer } = require("electron")
-
 const version = document.getElementById("version")
 const status = document.getElementById("status")
 const bar = document.getElementById("bar")
 const progressBox = document.getElementById("progressBox")
 const loader = document.getElementById("loader")
 const notes = document.getElementById("notes")
-const installBtn = document.getElementById("install")
 const restartBtn = document.getElementById("restart")
+const checkAgainBtn = document.getElementById("check-again")
 
-ipcRenderer.on("update-checking",(e,data)=>{
+function showStatus(update) {
+  restartBtn.disabled = false
+  checkAgainBtn.disabled = false
+  loader.style.display = "none"
+  progressBox.style.display = "none"
+  restartBtn.style.display = "none"
+  checkAgainBtn.style.display = "none"
+  notes.textContent = ""
+  bar.style.width = "0%"
 
-version.innerText=`Current Version: ${data.current}`
-status.innerText="Checking for updates..."
+  if (update.state === "checking") {
+    loader.style.display = "block"
+    version.textContent = `Current version: ${update.current}`
+    status.textContent = "Checking for updates…"
+    return
+  }
 
-})
+  if (update.state === "available") {
+    loader.style.display = "block"
+    version.textContent = `${update.current} → ${update.version}`
+    status.textContent = "Update found. Preparing download…"
+    notes.textContent = update.notes || "No release notes"
+    return
+  }
 
-ipcRenderer.on("update-info",(e,data)=>{
+  if (update.state === "downloading") {
+    progressBox.style.display = "block"
+    version.textContent = `${update.current} → ${update.version}`
+    bar.style.width = `${update.percent || 0}%`
+    status.textContent = `Downloading update (${update.percent || 0}%)`
+    return
+  }
 
-loader.style.display="none"
-progressBox.style.display="block"
+  if (update.state === "downloaded") {
+    progressBox.style.display = "block"
+    version.textContent = `${update.current} → ${update.version}`
+    bar.style.width = "100%"
+    status.textContent = "Update downloaded and ready to install."
+    restartBtn.style.display = "inline-block"
+    return
+  }
 
-version.innerText=`${data.current} → ${data.latest}`
-status.innerText=`Update available (${data.size} MB)`
+  if (update.state === "up-to-date") {
+    version.textContent = `Current version: ${update.current}`
+    status.textContent = "SmartStock is up to date."
+    checkAgainBtn.style.display = "inline-block"
+    return
+  }
 
-notes.innerText=data.notes || "No release notes"
-
-installBtn.style.display="inline-block"
-
-})
-
-ipcRenderer.on("update-progress",(e,data)=>{
-
-bar.style.width=data.percent+"%"
-status.innerText=`Downloading ${data.percent}%`
-
-})
-
-ipcRenderer.on("update-ready",(e,data)=>{
-
-status.innerText="Update downloaded and ready"
-
-installBtn.style.display="none"
-restartBtn.style.display="inline-block"
-
-})
-
-ipcRenderer.on("update-none",(e,data)=>{
-
-loader.style.display="none"
-status.innerText="You already have the latest version."
-
-})
-
-ipcRenderer.on("update-error",(e,data)=>{
-
-loader.style.display="none"
-status.innerText="Update failed: "+data.message
-
-})
-
-installBtn.onclick=()=>{
-status.innerText="Starting download..."
-ipcRenderer.send("start-update-download")
+  version.textContent = `Current version: ${update.current || "unknown"}`
+  status.textContent = `Update check failed: ${update.message || "Please try again."}`
+  checkAgainBtn.style.display = "inline-block"
 }
 
-restartBtn.onclick=()=>{
-ipcRenderer.send("install-update")
+if (window.updateAPI) {
+  const unsubscribe = window.updateAPI.onStatus(showStatus)
+  window.addEventListener("beforeunload", unsubscribe, { once: true })
+} else {
+  showStatus({
+    state: "error",
+    message: "The updater interface could not connect to SmartStock.",
+  })
 }
+
+restartBtn.addEventListener("click", async () => {
+  restartBtn.disabled = true
+  status.textContent = "Restarting to install the update…"
+  try {
+    await window.updateAPI.restartToInstall()
+  } catch (error) {
+    restartBtn.disabled = false
+    status.textContent = `Could not install the update: ${error.message}`
+  }
+})
+
+checkAgainBtn.addEventListener("click", async () => {
+  checkAgainBtn.disabled = true
+  status.textContent = "Checking for updates…"
+  try {
+    await window.updateAPI.checkForUpdates()
+  } catch (error) {
+    checkAgainBtn.disabled = false
+    status.textContent = `Update check failed: ${error.message}`
+  }
+})
 
 </script>
 

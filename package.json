@@ -1,6 +1,7 @@
 {
   "name": "smartstock-desktop",
-  "version": "1.2.10",
+  "version": "1.2.11",
+  "desktopName": "smartstock-pos",
   "private": true,
   "main": "electron/main.js",
   "author": "Clement DevTech",
@@ -138,7 +139,8 @@
       "runAfterFinish": true
     },
     "linux": {
-      "icon": "build",
+      "icon": "electron/icon.png",
+      "syncDesktopName": true,
       "maintainer": "Clement DevTech <support@netsafehub.com>",
       "target": [
         "AppImage",

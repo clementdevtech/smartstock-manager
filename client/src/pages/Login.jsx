@@ -1,17 +1,25 @@
-import { useContext, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { motion } from "framer-motion";
-import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { Eye, EyeOff, Fingerprint, Loader2 } from "lucide-react";
 import { useNavigate } from "react-router-dom"; 
 import { AuthContext } from "../context/AuthContext";
 import { login } from "../services/auth";
 import { useToast } from "../hooks/use-toast";
 import { Link } from "react-router-dom";
 import { getStaffHomePath } from "../config/staffAccess";
+import { api, cacheDesktopOfflineSession } from "../utils/api";
 import AuthExperienceShell from "../components/AuthExperienceShell";
 import { getAuthErrorMessage } from "../utils/authError";
-import { cacheDesktopOfflineSession } from "../utils/api";
 import { hasAdminDeviceSetup, requiresAdminDeviceSetup } from "../utils/deviceSetup";
+import {
+  authenticateBiometricQuickSignIn,
+  clearBiometricQuickSignIn,
+  enableBiometricQuickSignIn,
+  getBiometricStatus,
+  isAndroidApp,
+} from "../services/biometricAuth";
+import { getBiometricEligibility } from "../services/employeeBiometricPolicy";
 
 import {
   Card,
@@ -32,9 +40,43 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [remember, setRemember] = useState(true);
+  const [biometricStatus, setBiometricStatus] = useState(null);
+  const [biometricOptIn, setBiometricOptIn] = useState(false);
+  const [biometricWorking, setBiometricWorking] = useState(false);
+  const [biometricError, setBiometricError] = useState("");
+
+  useEffect(() => {
+    if (!isAndroidApp()) return undefined;
+    let active = true;
+    getBiometricStatus()
+      .then((status) => {
+        if (!active) return;
+        setBiometricStatus(status);
+        setBiometricOptIn(status.hasCredential);
+      })
+      .catch((error) => {
+        if (active) {
+          setBiometricError(error.message || "Biometric sign-in is unavailable.");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const navigateAfterLogin = (user) => {
+    if (user.role?.toLowerCase() === "superadmin") {
+      navigate("/super-admin", { replace: true });
+    } else if (user.role?.toLowerCase() === "admin") {
+      navigate("/dashboard", { replace: true });
+    } else {
+      navigate(getStaffHomePath(user), { replace: true });
+    }
+  };
 
   const onSubmit = async (data) => {
     setLoading(true);
+    setBiometricError("");
 
     try {
       const res = await login(data.email, data.password);
@@ -65,6 +107,31 @@ export default function Login() {
         sessionStorage.setItem("token", res.token);
       }
 
+      let biometricSetupMessage = "";
+      if (isAndroidApp()) {
+        try {
+          if (!biometricOptIn) {
+            await clearBiometricQuickSignIn();
+            setBiometricStatus(await getBiometricStatus());
+          } else {
+            const eligibility = await getBiometricEligibility();
+            if (!eligibility.allowed) {
+              await clearBiometricQuickSignIn();
+              setBiometricStatus(await getBiometricStatus());
+              biometricSetupMessage = "Your store manager has not enabled biometric sign-in for this employee account.";
+            } else {
+              if (biometricStatus?.hasCredential) {
+                await clearBiometricQuickSignIn();
+              }
+              await enableBiometricQuickSignIn(res.token);
+              setBiometricStatus(await getBiometricStatus());
+            }
+          }
+        } catch (error) {
+          biometricSetupMessage = error.message || "Biometric quick sign-in could not be set up.";
+        }
+      }
+
       /**
        * ✅ Hydrate AuthContext
        */
@@ -74,18 +141,14 @@ export default function Login() {
         title: "Welcome back!",
         description: `Logged in as ${res.user.email}`,
       });
-
-      /**
-       * SPA-safe navigation (NO PAGE RELOAD)
-       */
-      if (res.user.role?.toLowerCase() === "superadmin") {
-        navigate("/super-admin", { replace: true });
-      } else if (res.user.role?.toLowerCase() === "admin") {
-        navigate("/dashboard", { replace: true });
-      } else {
-        navigate(getStaffHomePath(res.user), { replace: true });
+      if (biometricSetupMessage) {
+        toast({
+          title: "Biometric sign-in was not enabled",
+          description: biometricSetupMessage,
+          variant: "destructive",
+        });
       }
-
+      navigateAfterLogin(res.user);
     } catch (err) {
       toast({
         title: "Login failed",
@@ -94,6 +157,65 @@ export default function Login() {
       });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const onBiometricLogin = async () => {
+    setBiometricWorking(true);
+    setBiometricError("");
+    try {
+      const { token } = await authenticateBiometricQuickSignIn();
+      localStorage.setItem("token", token);
+      sessionStorage.removeItem("token");
+
+      const user = await api("/api/auth/me", "GET");
+      const eligibility = await getBiometricEligibility();
+      if (!eligibility.allowed) {
+        await clearBiometricQuickSignIn();
+        setBiometricStatus(await getBiometricStatus());
+        throw new Error("Biometric sign-in is no longer allowed for this account. Sign in with your password.");
+      }
+
+      loginUser(user);
+      navigateAfterLogin(user);
+    } catch (error) {
+      localStorage.removeItem("token");
+      sessionStorage.removeItem("token");
+      if (error.status === 401) {
+        await clearBiometricQuickSignIn().catch((clearError) => {
+          setBiometricError(clearError.message || "Could not remove the expired biometric sign-in.");
+        });
+      }
+      try {
+        setBiometricStatus(await getBiometricStatus());
+      } catch (statusError) {
+        setBiometricError(statusError.message || "Could not refresh biometric sign-in status.");
+      }
+      toast({
+        title: "Biometric sign-in failed",
+        description: error.message || "Use your email and password to sign in.",
+        variant: "destructive",
+      });
+    } finally {
+      setBiometricWorking(false);
+    }
+  };
+
+  const onRemoveBiometricLogin = async () => {
+    setBiometricWorking(true);
+    setBiometricError("");
+    try {
+      await clearBiometricQuickSignIn();
+      setBiometricStatus(await getBiometricStatus());
+      setBiometricOptIn(false);
+      toast({
+        title: "Biometric sign-in removed",
+        description: "This device will require your password next time.",
+      });
+    } catch (error) {
+      setBiometricError(error.message || "Could not remove biometric sign-in.");
+    } finally {
+      setBiometricWorking(false);
     }
   };
 
@@ -170,9 +292,58 @@ export default function Login() {
                 <Link to="/forgot-password" className="text-sm font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-400" >Forgot password?</Link>
               </div>
 
+              {biometricStatus?.available && (
+                <label className="flex items-start gap-2 text-sm text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={biometricOptIn}
+                    onChange={(event) => setBiometricOptIn(event.target.checked)}
+                    disabled={loading || biometricWorking}
+                    className="mt-0.5"
+                  />
+                  <span>Enable fingerprint quick sign-in on this Android device</span>
+                </label>
+              )}
+              {biometricStatus?.supported && !biometricStatus.available && !biometricStatus.hasCredential && (
+                <p className="text-sm text-muted-foreground">
+                  Enroll a fingerprint in Android Settings to enable biometric quick sign-in.
+                </p>
+              )}
+              {biometricStatus && !biometricStatus.supported && (
+                <p className="text-sm text-muted-foreground">
+                  This Android device does not support strong biometric sign-in.
+                </p>
+              )}
+              {biometricError && (
+                <p role="alert" className="text-sm text-destructive">{biometricError}</p>
+              )}
+
             </CardContent>
 
             <CardFooter className="flex flex-col space-y-3">
+              {biometricStatus?.hasCredential && (
+                <>
+                  <Button
+                    type="button"
+                    onClick={onBiometricLogin}
+                    disabled={loading || biometricWorking}
+                    className="w-full border border-emerald-600 bg-transparent font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                  >
+                    {biometricWorking
+                      ? <Loader2 className="mr-2 animate-spin" size={18} />
+                      : <Fingerprint className="mr-2" size={18} />}
+                    {biometricWorking ? "Checking fingerprint…" : "Sign in with fingerprint"}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={onRemoveBiometricLogin}
+                    disabled={loading || biometricWorking}
+                    className="text-xs text-muted-foreground underline underline-offset-2 disabled:opacity-50"
+                  >
+                    Remove saved fingerprint sign-in
+                  </button>
+                </>
+              )}
               <Button
                 type="submit"
                 disabled={loading}

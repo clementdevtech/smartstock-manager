@@ -51,6 +51,9 @@ substitute for a verified backup.
   employee accounts already cached on that installation.
 - **A sale or stock change is missing on another device:** reconnect the app
   and confirm pending work has synchronized before retrying the transaction.
+- **Pinned taskbar icon still looks old:** quit SmartStock, install the latest
+  release, then unpin and re-pin its taskbar shortcut. Windows may cache pinned
+  application icons.
 - **The installer or updater fails:** download the installer again from the
   official release page; do not use a third-party mirror.
 

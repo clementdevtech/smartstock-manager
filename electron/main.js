@@ -53,7 +53,7 @@ let backendProcess;
 let updateWindow;
 
 let updateState = "idle";
-let downloadProgress = 0;
+let updateStatus = { state: "idle", current: app.getVersion() };
 let updateTimeout;
 
 app.isQuitting = false;
@@ -76,38 +76,26 @@ const appStore = new Store();
 function getIcon() {
   if (process.platform === "win32") return path.join(__dirname, "icon.ico");
   if (process.platform === "darwin") return path.join(__dirname, "icon.icns");
-  return path.join(__dirname, "icon-1024.png");
+  return path.join(__dirname, "icon.png");
 }
 
 /* ======================================================
    🧭 MENU
 ====================================================== */
 function buildMenu() {
-  let updateItem = {
-    label: "Check for Updates",
+  const labels = {
+    checking: "Checking for Updates…",
+    available: "Update Available",
+    downloading: "Downloading Update…",
+    downloaded: "Restart to Install Update",
+  };
+  const updateItem = {
+    label: labels[updateState] || "Check for Updates",
     click: () => {
       createUpdateWindow();
-      startUpdateCheck();
-    }
+      if (updateState === "idle") startUpdateCheck();
+    },
   };
-
-  if (updateState === "checking")
-    updateItem = { label: "Checking for Updates…", enabled: false };
-
-  if (updateState === "available")
-    updateItem = { label: "Update Available — Downloading…", enabled: false };
-
-  if (updateState === "downloading")
-    updateItem = {
-      label: `Downloading (${Math.round(downloadProgress)}%)`,
-      enabled: false
-    };
-
-  if (updateState === "downloaded")
-    updateItem = {
-      label: "Restart to Install Update",
-      click: () => autoUpdater.quitAndInstall()
-    };
 
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     {
@@ -181,10 +169,6 @@ function getSplashPreference() {
 function sendSplash(data) {
   if (splashWindow && !splashWindow.isDestroyed()) {
     splashWindow.webContents.send("boot-status", data);
-  }
-
-  if (updateWindow && !updateWindow.isDestroyed()) {
-    updateWindow.webContents.send("update-status", data);
   }
 }
 
@@ -433,18 +417,85 @@ function createMainWindow() {
 /* ======================================================
    🔄 UPDATE CHECK
 ====================================================== */
-function startUpdateCheck() {
-  if (isDev) return;
+function setUpdateWindowStatus(status) {
+  updateStatus = status;
+  if (
+    updateWindow &&
+    !updateWindow.isDestroyed() &&
+    !updateWindow.webContents.isLoading()
+  ) {
+    updateWindow.webContents.send("update-status", status);
+  }
+}
 
+function clearUpdateTimeout() {
   clearTimeout(updateTimeout);
+  updateTimeout = null;
+}
 
+function handleUpdaterError(error) {
+  log.error("Updater error:", error);
+  clearUpdateTimeout();
+  updateState = "idle";
+  buildMenu();
+  setUpdateWindowStatus({
+    state: "error",
+    current: app.getVersion(),
+    message: error instanceof Error && error.message
+      ? error.message
+      : "The update could not be checked. Check your connection and try again.",
+  });
+  sendSplash({ status: "Update failed", progress: 0 });
+}
+
+function formatReleaseNotes(notes) {
+  if (typeof notes === "string") return notes;
+  if (!Array.isArray(notes)) return "";
+  return notes
+    .map((note) => (typeof note === "string" ? note : note?.note))
+    .filter((note) => typeof note === "string" && note.trim())
+    .join("\n\n");
+}
+
+function startUpdateCheck() {
+  if (isDev) {
+    setUpdateWindowStatus({
+      state: "error",
+      current: app.getVersion(),
+      message: "Update checks are available in the installed app.",
+    });
+    return;
+  }
+  if (updateState !== "idle") return;
+
+  updateState = "checking";
+  buildMenu();
+  setUpdateWindowStatus({
+    state: "checking",
+    current: app.getVersion(),
+  });
+  clearUpdateTimeout();
   updateTimeout = setTimeout(() => {
+    if (updateState !== "checking") return;
     updateState = "idle";
     buildMenu();
-    sendSplash({ status: "Update timeout", progress: 0 });
-  }, 15000);
+    setUpdateWindowStatus({
+      state: "error",
+      current: app.getVersion(),
+      message: "The update check timed out. Check your connection and try again.",
+    });
+    sendSplash({ status: "Update check timed out", progress: 0 });
+  }, 60000);
 
-  autoUpdater.checkForUpdates();
+  try {
+    const check = autoUpdater.checkForUpdates();
+    check?.catch((error) => {
+      if (updateState === "checking") handleUpdaterError(error);
+      else log.error("Update check request rejected:", error);
+    });
+  } catch (error) {
+    handleUpdaterError(error);
+  }
 }
 
 /* ======================================================
@@ -457,20 +508,53 @@ if (!isDev) {
   autoUpdater.on("checking-for-update", () => {
     updateState = "checking";
     buildMenu();
+    setUpdateWindowStatus({
+      state: "checking",
+      current: app.getVersion(),
+    });
     sendSplash({ status: "Checking updates…", progress: 10 });
   });
 
   autoUpdater.on("update-available", info => {
+    clearUpdateTimeout();
     updateState = "available";
     buildMenu();
+    setUpdateWindowStatus({
+      state: "available",
+      current: app.getVersion(),
+      version: info.version,
+      notes: formatReleaseNotes(info.releaseNotes),
+    });
     sendSplash({ status: `Update v${info.version}`, progress: 20 });
-    autoUpdater.downloadUpdate();
+    updateState = "downloading";
+    buildMenu();
+    setUpdateWindowStatus({
+      state: "downloading",
+      current: app.getVersion(),
+      version: info.version,
+      percent: 0,
+      notes: updateStatus.notes,
+    });
+    try {
+      Promise.resolve(autoUpdater.downloadUpdate()).catch((error) => {
+        if (updateState === "downloading") handleUpdaterError(error);
+        else log.error("Update download request rejected:", error);
+      });
+    } catch (error) {
+      handleUpdaterError(error);
+    }
   });
 
   autoUpdater.on("download-progress", p => {
     updateState = "downloading";
-    downloadProgress = p.percent;
     buildMenu();
+    setUpdateWindowStatus({
+      state: "downloading",
+      current: app.getVersion(),
+      version: updateStatus.version,
+      percent: Math.max(0, Math.min(100, Math.round(p.percent))),
+      notes: updateStatus.notes,
+    });
     sendSplash({
       status: `Downloading ${Math.round(p.percent)}%`,
       progress: p.percent
@@ -478,24 +562,34 @@ if (!isDev) {
   });
 
   autoUpdater.on("update-downloaded", () => {
+    clearUpdateTimeout();
     updateState = "downloaded";
     buildMenu();
+    setUpdateWindowStatus({
+      state: "downloaded",
+      current: app.getVersion(),
+      version: updateStatus.version,
+      percent: 100,
+      notes: updateStatus.notes,
+    });
     sendSplash({ status: "Ready to install", progress: 100 });
 
     if (FORCE_UPDATE) autoUpdater.quitAndInstall();
   });
 
   autoUpdater.on("update-not-available", () => {
+    clearUpdateTimeout();
     updateState = "idle";
     buildMenu();
+    setUpdateWindowStatus({
+      state: "up-to-date",
+      current: app.getVersion(),
+    });
     sendSplash({ status: "Up to date", progress: 100 });
   });
 
   autoUpdater.on("error", err => {
-    log.error("Updater error:", err);
-    updateState = "idle";
-    buildMenu();
-    sendSplash({ status: "Update failed", progress: 0 });
+    handleUpdaterError(err);
   });
 }
 
@@ -503,21 +597,42 @@ if (!isDev) {
    ⬆️ UPDATE WINDOW
 ====================================================== */
 function createUpdateWindow() {
-  if (updateWindow) return updateWindow.focus();
+  if (updateWindow && !updateWindow.isDestroyed()) {
+    if (updateWindow.isMinimized()) updateWindow.restore();
+    updateWindow.show();
+    updateWindow.focus();
+    return updateWindow;
+  }
 
-  updateWindow = new BrowserWindow({
+  const window = new BrowserWindow({
     width: 520,
     height: 420,
     resizable: false,
     icon: getIcon(),
     webPreferences: {
       contextIsolation: true,
-      preload: path.join(__dirname, "preload.js")
+      sandbox: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, "updatePreload.js")
     }
   });
 
-  updateWindow.loadFile(path.join(__dirname, "update.html"));
-  updateWindow.on("closed", () => (updateWindow = null));
+  updateWindow = window;
+  window.webContents.once("did-finish-load", () => {
+    if (!window.isDestroyed()) {
+      window.webContents.send("update-status", updateStatus);
+    }
+  });
+  window.webContents.on("did-fail-load", (_event, code, description) => {
+    log.error("Update window failed to load:", code, description);
+  });
+  window.loadFile(path.join(__dirname, "update.html")).catch((error) => {
+    log.error("Could not open update window:", error);
+  });
+  window.on("closed", () => {
+    if (updateWindow === window) updateWindow = null;
+  });
+  return window;
 }
 
 /* ======================================================
@@ -744,9 +859,32 @@ ipcMain.on("install-update", () => {
   autoUpdater.quitAndInstall();
 });
 
-ipcMain.handle("check-for-updates", () => {
+ipcMain.handle("check-for-updates", (event) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) {
+    throw new Error("The SmartStock window is not available.");
+  }
   createUpdateWindow();
   startUpdateCheck();
+  return { state: updateState };
+});
+
+ipcMain.handle("update-window:check", (event) => {
+  if (!updateWindow || event.sender !== updateWindow.webContents) {
+    throw new Error("The update window is not available.");
+  }
+  startUpdateCheck();
+  return { state: updateState };
+});
+
+ipcMain.handle("update-window:install", (event) => {
+  if (!updateWindow || event.sender !== updateWindow.webContents) {
+    throw new Error("The update window is not available.");
+  }
+  if (updateState !== "downloaded") {
+    throw new Error("There is no downloaded update to install.");
+  }
+  autoUpdater.quitAndInstall();
+  return { started: true };
 });
 
 ipcMain.handle("set-splash-enabled", (_event, enabled) => {

@@ -80,7 +80,7 @@ apps and updates submitted from August 31, 2026 onward
 
 ## Desktop releases
 
-For version 1.2.10, the same version tag builds Windows and Linux installers.
+For version 1.2.11, the same version tag builds Windows and Linux installers.
 macOS packaging is intentionally deferred and is not included in the release
 workflow or GitHub Release assets. After the preflight, Android, and desktop
 builds succeed, a tag run publishes the Windows and Linux installers, updater
@@ -228,11 +228,11 @@ checksums, platform builds, and device QA before publishing.
 
 Pushing a version tag automatically publishes the desktop installers to a
 GitHub Release. For the current package version, the tag would be
-`v1.2.10`; run these commands only after the release commit is approved:
+`v1.2.11`; run these commands only after the release commit is approved:
 
 ```sh
-git tag -a v1.2.10 -m "SmartStock POS 1.2.10"
-git push origin v1.2.10
+git tag -a v1.2.11 -m "SmartStock POS 1.2.11"
+git push origin v1.2.11
 ```
 
 The signed Android artifacts remain available as CI artifacts and are not

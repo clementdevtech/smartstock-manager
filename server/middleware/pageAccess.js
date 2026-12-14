@@ -51,6 +51,10 @@ function requirePageAccess(req, res, next) {
   if (role === "superadmin") {
     if (req.baseUrl === "/api/super-admin") return next();
     if (req.baseUrl === "/api/activity") return next();
+    if (
+      req.baseUrl === "/api/auth" &&
+      ["/me", "/store-setup", "/biometric-eligibility"].includes(req.path || "/")
+    ) return next();
     return res.status(403).json({ message: "Store workspace access only" });
   }
 
@@ -58,7 +62,12 @@ function requirePageAccess(req, res, next) {
     const base = (req.baseUrl || "").replace(/\/+$/, "");
     const path = req.path || "/";
     const isAccountRoute =
-      (base === "/api/auth" && ["/me", "/store-setup"].includes(path)) ||
+      (base === "/api/auth" && [
+        "/me",
+        "/store-setup",
+        "/biometric-eligibility",
+        "/employee-biometric-policy",
+      ].includes(path)) ||
       (base === "/api/activity" && path === "/heartbeat") ||
       (base === "/api/users" && ["/profile", "/change-password"].includes(path));
     if (isAccountRoute) return next();

@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const auth = require("../controllers/authController");
+const biometric = require("../controllers/biometricController");
 const { protect } = require("../middleware/authMiddleware");
 const requireAdmin = require("../middleware/adminMiddleware");
 const rateLimit = require("express-rate-limit");
@@ -48,6 +49,9 @@ router.get("/store-setup", protect, auth.getStoreSetupStatus);
 
 //me 
 router.get("/me", protect, auth.getMe);
+router.get("/biometric-eligibility", protect, biometric.getEligibility);
+router.get("/employee-biometric-policy", protect, biometric.getPolicy);
+router.put("/employee-biometric-policy", protect, biometric.updatePolicy);
 
 
 module.exports = router;

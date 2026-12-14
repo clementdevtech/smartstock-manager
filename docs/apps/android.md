@@ -59,6 +59,23 @@ The hosted Android setup does not provide offline/local SQLite store
 operations. A working connection to the SmartStock API and the configured
 store database is required for normal use.
 
+## Fingerprint quick sign-in
+
+On supported Android phones, users can select **Enable fingerprint quick
+sign-in on this Android device** on the password sign-in screen. Android must
+already have a strong biometric enrolled. The saved sign-in token is encrypted
+with an Android Keystore key and requires the Android biometric prompt to use.
+SmartStock does not read or store fingerprint images or templates.
+
+Admins and store managers can set the employee default and override it for
+individual employees from the dashboard's **Employee fingerprint sign-in**
+section. Employees must also opt in on their own device. A manager can revoke
+eligibility at any time; the app checks eligibility with the server before
+each biometric sign-in. Password sign-in remains available. Biometric
+quick sign-in requires an internet connection and an unexpired session token.
+To remove the saved sign-in from a phone, use **Remove saved fingerprint
+sign-in** on the sign-in screen.
+
 ## Troubleshooting
 
 - **Android blocks installation:** confirm the APK came from the official
@@ -72,6 +89,9 @@ store database is required for normal use.
   unverified APK.
 - **Sign-in works but store screens are unavailable:** ask the admin to
   complete the tenant database setup and confirm your permissions.
+- **Fingerprint sign-in is unavailable:** enroll a strong biometric in Android
+  Settings, then sign in with your password. Employee accounts also need
+  approval from the store's biometric policy.
 - **Camera scanner cannot start:** allow camera permission for SmartStock and
   close other apps that may be using the camera.
 

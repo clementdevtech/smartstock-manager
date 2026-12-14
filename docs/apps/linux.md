@@ -43,9 +43,10 @@ authentication. Offline support is limited to supported local employee and
 queued-work flows; confirm synchronization after reconnecting.
 
 Use **SmartStock → Check for Updates** when available, or download the newer
-release from the official GitHub Releases page. A Debian package update may
-require operating-system authorization. Back up important data before a major
-update.
+release from the official GitHub Releases page. The updater displays the check
+result, download progress, and any error, then offers a restart when the
+download is ready. A Debian package update may require operating-system
+authorization. Back up important data before a major update.
 
 ## Troubleshooting
 
@@ -53,6 +54,9 @@ update.
   and launch it again. Keep the system's normal security protections enabled.
 - **Package installation is denied:** use an account authorized to install
   software and approve the package manager prompt.
+- **Pinned taskbar or dock icon still looks old:** quit SmartStock, install the
+  latest release, then unpin and re-pin its launcher. Some Linux desktops cache
+  pinned application icons.
 - **Sign-in or store data is unavailable:** check network access and ask the
   administrator to verify the API and PostgreSQL tenant setup.
 - **You cannot find your distribution package:** use the latest release page

@@ -8,6 +8,7 @@ import SalesTargetPanel from "../components/admin/SalesTargetPanel";
 import TargetProgressPanel from "../components/admin/TargetProgressPanel";
 import AdminAnalytics from "../components/admin/AdminAnalytics";
 import ActivityFeed from "../components/admin/ActivityFeed";
+import EmployeeBiometricPolicy from "../components/admin/EmployeeBiometricPolicy";
 
 const quickActions = [
   {
@@ -36,6 +37,7 @@ export default function Dashboard() {
   const role = user?.role?.toLowerCase();
   const permissions = new Set(Array.isArray(user?.permissions) ? user.permissions : []);
   const isAdmin = role === "admin";
+  const canManageEmployeeBiometrics = ["admin", "store_manager"].includes(role);
   const canAccess = (permission) =>
     isAdmin ||
     permissions.has(permission) ||
@@ -149,6 +151,26 @@ export default function Dashboard() {
             </p>
           </div>
           <UserManagement />
+        </section>
+      )}
+
+      {canManageEmployeeBiometrics && (
+        <section
+          aria-labelledby="employee-biometric-policy-title"
+          className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6"
+        >
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-700 dark:text-emerald-300">
+              Sign-in security
+            </p>
+            <h2 id="employee-biometric-policy-title" className="mt-1 text-xl font-bold tracking-tight">
+              Employee fingerprint sign-in
+            </h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              Set the store default and allow or block biometric quick sign-in for individual employees.
+            </p>
+          </div>
+          <EmployeeBiometricPolicy />
         </section>
       )}
     </div>
