@@ -216,7 +216,9 @@ CREATE TABLE IF NOT EXISTS local_employees (
   retryCount INTEGER NOT NULL DEFAULT 0,
   createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  syncedAt TEXT
+  syncedAt TEXT,
+  deletedAt TEXT,
+  deletedBy TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_local_employees_tenant
@@ -642,6 +644,12 @@ const migrations = {
     staffRole: "TEXT NOT NULL DEFAULT 'user'",
     permissions: "TEXT NOT NULL DEFAULT '[]'",
     updatedAt: "TEXT",
+    deletedAt: "TEXT",
+    deletedBy: "TEXT",
+  },
+  local_employees: {
+    deletedAt: "TEXT",
+    deletedBy: "TEXT",
   },
   offline_sales: {
     saleId: "TEXT",

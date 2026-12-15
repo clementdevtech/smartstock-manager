@@ -21,7 +21,18 @@ storeDatabase.queryForStore = async (adminId, storeId, sql, params = []) => {
     throw Object.assign(new Error("database unavailable"), { code: "ECONNREFUSED" });
   }
   if (sql.includes("INSERT INTO smartstock_employees")) {
-    const [id, fullName, phone, email, position, scopedAdminId, scopedStoreId, createdAt] = params;
+    const [
+      id,
+      fullName,
+      phone,
+      email,
+      position,
+      scopedAdminId,
+      scopedStoreId,
+      createdAt,
+      deletedAt,
+      deletedBy,
+    ] = params;
     if (String(adminId) !== String(scopedAdminId) || String(storeId) !== String(scopedStoreId)) {
       throw new Error("tenant mismatch");
     }
@@ -34,6 +45,8 @@ storeDatabase.queryForStore = async (adminId, storeId, sql, params = []) => {
       admin_id: String(adminId),
       store_id: String(storeId),
       created_at: createdAt,
+      deleted_at: deletedAt,
+      deleted_by: deletedBy,
     });
     return { rows: [{ id }] };
   }
@@ -109,6 +122,46 @@ test("employee directory stores locally, syncs remotely, and isolates stores", a
   assert.equal(csv.attachmentName, "employees.csv");
   assert.match(csv.body, /Store A employee/);
   assert.doesNotMatch(csv.body, /Offline employee/);
+
+  const deleted = await invoke(employees.deleteEmployee, {
+    user: {
+      id: "admin-a",
+      adminId: "admin-a",
+      storeId: "store-a",
+      role: "admin",
+    },
+    params: { id: ownStore.body[0].id },
+  });
+  assert.equal(deleted.statusCode, 200);
+  assert.equal(deleted.body.syncStatus, "synced");
+  assert.ok(cloudEmployees.get(ownStore.body[0].id).deleted_at);
+
+  const hidden = await invoke(employees.getEmployees, {
+    user: { id: "admin-a", adminId: "admin-a", storeId: "store-a" },
+  });
+  assert.deepEqual(hidden.body, []);
+
+  const duplicateDelete = await invoke(employees.deleteEmployee, {
+    user: {
+      id: "admin-a",
+      adminId: "admin-a",
+      storeId: "store-a",
+      role: "admin",
+    },
+    params: { id: ownStore.body[0].id },
+  });
+  assert.equal(duplicateDelete.statusCode, 409);
+
+  const crossStoreDelete = await invoke(employees.deleteEmployee, {
+    user: {
+      id: "admin-a",
+      adminId: "admin-a",
+      storeId: "store-b",
+      role: "admin",
+    },
+    params: { id: ownStore.body[0].id },
+  });
+  assert.equal(crossStoreDelete.statusCode, 404);
 });
 
 test("employee records remain available in SQLite when PostgreSQL is unavailable", async () => {

@@ -140,7 +140,7 @@ const getUsers = asyncHandler(async (req, res) => {
         `SELECT u.id::text AS id, u.name, u.email, u.password,
                 u.created_at AS "createdAt", s.name AS "storeName",
                 sa.admin_id AS "adminId", sa.store_id AS "storeId",
-                sa.role, sa.permissions
+                sa.role, sa.permissions, sa.deleted_at AS "deletedAt"
          FROM users u
          JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
          LEFT JOIN stores s ON s.id::text = sa.store_id
@@ -149,11 +149,14 @@ const getUsers = asyncHandler(async (req, res) => {
         [String(adminId), String(storeId)]
       );
       for (const user of cloudUsers.rows) {
+        const deletedAt = user.deletedAt
+          ? new Date(user.deletedAt).toISOString()
+          : null;
         db.run(
           `INSERT INTO local_users (
              postgresId, email, password, role, name, staffRole, permissions,
-             storeId, adminId, storeName, syncStatus, createdAt, updatedAt
-           ) VALUES (?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, 'synced', ?, ?)
+             storeId, adminId, storeName, syncStatus, createdAt, updatedAt, deletedAt
+           ) VALUES (?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(email) DO UPDATE SET
              postgresId = excluded.postgresId,
              password = excluded.password,
@@ -163,8 +166,9 @@ const getUsers = asyncHandler(async (req, res) => {
              storeId = excluded.storeId,
              adminId = excluded.adminId,
              storeName = excluded.storeName,
-             syncStatus = 'synced',
-             updatedAt = excluded.updatedAt
+             syncStatus = CASE WHEN excluded.deletedAt IS NULL THEN 'synced' ELSE 'deleted' END,
+             updatedAt = excluded.updatedAt,
+             deletedAt = excluded.deletedAt
            WHERE local_users.postgresId = excluded.postgresId`,
           [
             String(user.id),
@@ -176,8 +180,10 @@ const getUsers = asyncHandler(async (req, res) => {
             String(user.storeId),
             String(user.adminId),
             user.storeName,
+            deletedAt ? "deleted" : "synced",
             user.createdAt || new Date().toISOString(),
             user.createdAt || new Date().toISOString(),
+            deletedAt,
           ]
         );
       }
@@ -189,7 +195,7 @@ const getUsers = asyncHandler(async (req, res) => {
   const localUsers = db.all(
     `SELECT id, name, email, staffRole AS role, permissions, phone, createdAt
      FROM local_users
-     WHERE adminId = ? AND storeId = ?
+     WHERE adminId = ? AND storeId = ? AND deletedAt IS NULL
      ORDER BY createdAt DESC`,
     [String(adminId), String(storeId)]
   );
@@ -224,7 +230,8 @@ const updateUserPermissions = asyncHandler(async (req, res) => {
 
   const localUser = db.get(
     `SELECT id FROM local_users
-     WHERE CAST(id AS TEXT) = ? AND adminId = ? AND storeId = ?`,
+     WHERE CAST(id AS TEXT) = ? AND adminId = ? AND storeId = ?
+       AND deletedAt IS NULL`,
     [userId, String(adminId), String(storeId)]
   );
   if (!localUser) return res.status(404).json({ message: "Staff account not found" });
@@ -271,7 +278,8 @@ const resetPassword = asyncHandler(async (req, res) => {
   const hashedPassword = await bcrypt.hash(password, 12);
   const user = db.get(
     `SELECT id FROM local_users
-     WHERE email = ? AND adminId = ? AND storeId = ?`,
+     WHERE email = ? AND adminId = ? AND storeId = ?
+       AND deletedAt IS NULL`,
     [normalizedEmail, String(adminId), String(storeId)]
   );
   if (!user) return res.status(404).json({ message: "Staff account not found" });
@@ -291,9 +299,80 @@ const resetPassword = asyncHandler(async (req, res) => {
   res.json({ success: true });
 });
 
+const deleteUser = asyncHandler(async (req, res) => {
+  const adminId = String(req.user.adminId || req.user.id || "");
+  const storeId = String(req.user.storeId || "");
+  if (!adminId || !storeId) {
+    return res.status(400).json({ message: "A store is required to manage staff accounts" });
+  }
+  if (!dbStatus().connected) {
+    return res.status(503).json({
+      message: "Staff account deletion requires the control database to be online.",
+    });
+  }
+
+  await syncStaffAccounts({ tenant: { adminId, storeId } });
+  const userId = String(req.params.id || "").trim();
+  const localUser = db.get(
+    `SELECT id, postgresId, email, staffRole, deletedAt
+     FROM local_users
+     WHERE CAST(id AS TEXT) = ? AND adminId = ? AND storeId = ?`,
+    [userId, adminId, storeId],
+  );
+  if (!localUser) return res.status(404).json({ message: "Staff account not found" });
+  if (localUser.deletedAt) {
+    return res.status(409).json({ message: "Staff account is already in recovery" });
+  }
+  if (!localUser.postgresId) {
+    return res.status(409).json({
+      message: "This staff account has not synchronized to the control database yet.",
+    });
+  }
+
+  await ensureStaffAccessTable(query);
+  const result = await query(
+    `UPDATE smartstock_staff_access
+     SET deleted_at = COALESCE(deleted_at, NOW()),
+         deleted_by = COALESCE(deleted_by, $4)
+     WHERE user_id = $1 AND admin_id = $2 AND store_id = $3
+     RETURNING role, deleted_at`,
+    [localUser.postgresId, adminId, storeId, String(req.user.id)],
+  );
+  const access = result.rows[0];
+  if (!access) return res.status(404).json({ message: "Staff account not found" });
+  const deletedAt = new Date(access.deleted_at).toISOString();
+
+  if (access.role === "store_manager") {
+    await storeDatabase.queryForStore(
+      adminId,
+      storeId,
+      `UPDATE smartstock_staff_accounts
+       SET deleted_at = COALESCE(deleted_at, $1::timestamptz),
+           deleted_by = COALESCE(deleted_by, $2)
+       WHERE admin_id = $3 AND store_id = $4 AND email = $5`,
+      [deletedAt, String(req.user.id), adminId, storeId, localUser.email.toLowerCase()],
+    );
+  }
+
+  db.run(
+    `UPDATE local_users
+     SET deletedAt = ?, deletedBy = ?, syncStatus = 'deleted',
+         updatedAt = CURRENT_TIMESTAMP
+     WHERE id = ? AND adminId = ? AND storeId = ?`,
+    [deletedAt, String(req.user.id), localUser.id, adminId, storeId],
+  );
+
+  res.json({
+    success: true,
+    deletedAt,
+    purgeAt: new Date(new Date(deletedAt).getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+  });
+});
+
 module.exports = {
   createUser,
   getUsers,
   updateUserPermissions,
   resetPassword,
+  deleteUser,
 };

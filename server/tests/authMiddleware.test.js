@@ -16,7 +16,11 @@ test("authenticated admin without a store is assigned one before request handler
   const calls = [];
   db.query = async (sql, params = []) => {
     calls.push({ sql, params });
-    if (sql.includes("CREATE TABLE IF NOT EXISTS smartstock_staff_access") ||
+    if (sql.includes("ALTER TABLE users") ||
+        sql.includes("idx_users_deleted_admins") ||
+        sql.includes("CREATE TABLE IF NOT EXISTS smartstock_staff_access") ||
+        sql.includes("ALTER TABLE smartstock_staff_access") ||
+        sql.includes("idx_smartstock_staff_access_deleted_at") ||
         sql.includes("CREATE INDEX IF NOT EXISTS idx_smartstock_staff_access_tenant")) {
       return { rows: [] };
     }
@@ -79,7 +83,11 @@ test("employee authentication resolves the local identity before colliding Postg
   const calls = [];
   db.query = async (sql) => {
     calls.push(sql);
-    if (sql.includes("CREATE TABLE IF NOT EXISTS smartstock_staff_access") ||
+    if (sql.includes("ALTER TABLE users") ||
+        sql.includes("idx_users_deleted_admins") ||
+        sql.includes("CREATE TABLE IF NOT EXISTS smartstock_staff_access") ||
+        sql.includes("ALTER TABLE smartstock_staff_access") ||
+        sql.includes("idx_smartstock_staff_access_deleted_at") ||
         sql.includes("CREATE INDEX IF NOT EXISTS idx_smartstock_staff_access_tenant")) {
       return { rows: [] };
     }
@@ -146,6 +154,61 @@ test("employee authentication resolves the local identity before colliding Postg
   } finally {
     sqlite.run("DELETE FROM local_users WHERE email = ?", ["qa-employee@example.test"]);
     db.query = originalQuery;
+    delete require.cache[middlewarePath];
+  }
+});
+
+test("a deleted admin's online token is rejected rather than trusted from its claims", async () => {
+  const originalQuery = db.query;
+  const originalDbStatus = db.dbStatus;
+  db.dbStatus = () => ({ connected: true });
+  db.query = async (sql) => {
+    if (
+      sql.includes("ALTER TABLE users") ||
+      sql.includes("idx_users_deleted_admins") ||
+      sql.includes("CREATE TABLE IF NOT EXISTS smartstock_staff_access") ||
+      sql.includes("ALTER TABLE smartstock_staff_access") ||
+      sql.includes("idx_smartstock_staff_access_deleted_at") ||
+      sql.includes("CREATE INDEX IF NOT EXISTS idx_smartstock_staff_access_tenant")
+    ) {
+      return { rows: [] };
+    }
+    if (sql.includes("FROM users u")) return { rows: [] };
+    throw new Error(`Unexpected query: ${sql}`);
+  };
+
+  const middlewarePath = require.resolve("../middleware/authMiddleware");
+  delete require.cache[middlewarePath];
+  const { protect } = require("../middleware/authMiddleware");
+  const req = {
+    headers: {
+      authorization: `Bearer ${jwt.sign({
+        id: "deleted-admin",
+        email: "deleted@example.test",
+        role: "admin",
+        storeId: "store-1",
+      }, process.env.JWT_SECRET)}`,
+    },
+  };
+  let responseStatus = null;
+  let responseBody;
+  const res = {
+    status(code) {
+      responseStatus = code;
+      return this;
+    },
+    json(body) {
+      responseBody = body;
+    },
+  };
+
+  try {
+    await protect(req, res, () => assert.fail("Deleted administrator token was accepted"));
+    assert.equal(responseStatus, 401);
+    assert.match(responseBody.message, /no longer active/i);
+  } finally {
+    db.query = originalQuery;
+    db.dbStatus = originalDbStatus;
     delete require.cache[middlewarePath];
   }
 });

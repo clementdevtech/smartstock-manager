@@ -21,6 +21,8 @@ const syncStaffAccounts = require("./sync/syncStaffAccounts");
 const syncOfflineLogos = require("./sync/syncOfflineLogos");
 const { syncPendingItems } = require("./sync/syncPendingItems");
 const auditActivity = require("./middleware/auditActivity");
+const { purgeExpiredStaffRecords } = require("./services/staffRecoveryService");
+const { purgeExpiredAdminAccounts } = require("./services/adminRecoveryService");
 
 /* =====================================================
    🧠 MODE DETECTION
@@ -115,7 +117,7 @@ app.get("/api/health", (_req, res) => {
    ❌ GLOBAL ERROR HANDLER
 ===================================================== */
 app.use((err, _req, res, _next) => {
-  console.error("❌ Unhandled error:", err.stack || err);
+  console.error("❌ Request failed:", err.stack || err);
   const statusCode = Number.isInteger(err.statusCode) &&
     err.statusCode >= 400 &&
     err.statusCode < 600
@@ -123,7 +125,9 @@ app.use((err, _req, res, _next) => {
     : 500;
   res.status(statusCode).json({
     success: false,
-    message: statusCode >= 500
+    message: typeof err.publicMessage === "string"
+      ? err.publicMessage
+      : statusCode >= 500
       ? "Internal Server Error"
       : err.message || "Internal Server Error"
   });
@@ -138,9 +142,11 @@ const HOST = isElectron ? "127.0.0.1" : (process.env.SMARTSTOCK_HOST || "0.0.0.0
 let server;
 let syncInterval;
 let auxSyncInterval;
+let staffPurgeInterval;
 let shuttingDown = false;
 let salesSyncPromise = null;
 let auxSyncPromise = null;
+let staffPurgePromise = null;
 
 function runSalesSync() {
   if (shuttingDown || salesSyncPromise) return salesSyncPromise;
@@ -188,6 +194,34 @@ function runAuxSync() {
   return auxSyncPromise;
 }
 
+function runStaffPurge() {
+  if (shuttingDown || staffPurgePromise) return staffPurgePromise;
+  staffPurgePromise = Promise.resolve()
+    .then(async () => {
+      const [staffRecords, adminAccounts] = await Promise.all([
+        purgeExpiredStaffRecords(),
+        dbStatus().connected ? purgeExpiredAdminAccounts() : 0,
+      ]);
+      return { ...staffRecords, adminAccounts };
+    })
+    .then(({ staffAccounts, employeeRecords, adminAccounts }) => {
+      if (staffAccounts || employeeRecords || adminAccounts) {
+        console.info("Expired recovery records permanently purged", {
+          staffAccounts,
+          employeeRecords,
+          adminAccounts,
+        });
+      }
+    })
+    .catch((error) => {
+      console.error("Expired staff record purge failed:", error.message);
+    })
+    .finally(() => {
+      staffPurgePromise = null;
+    });
+  return staffPurgePromise;
+}
+
 function start() {
   console.log("🧠 Mode:", isElectron ? "Electron" : "Web");
   console.log("🌐 Binding to:", HOST, PORT);
@@ -222,6 +256,7 @@ function start() {
       if (!shuttingDown) {
         void runSalesSync();
         void runAuxSync();
+        void runStaffPurge();
       }
     } catch (err) {
       console.error("⚠️ DB connection failed. Running SQLite only.", err.message);
@@ -230,6 +265,7 @@ function start() {
 
   auxSyncInterval = setInterval(() => void runAuxSync(), 30_000);
   syncInterval = setInterval(() => void runSalesSync(), 60_000);
+  staffPurgeInterval = setInterval(() => void runStaffPurge(), 60 * 60 * 1000);
 }
 
 start();
@@ -247,6 +283,7 @@ async function shutdown() {
 
   if (syncInterval) clearInterval(syncInterval);
   if (auxSyncInterval) clearInterval(auxSyncInterval);
+  if (staffPurgeInterval) clearInterval(staffPurgeInterval);
 
   try {
     if (server?.listening) {
@@ -255,7 +292,7 @@ async function shutdown() {
       });
     }
     await Promise.allSettled(
-      [salesSyncPromise, auxSyncPromise].filter(Boolean)
+      [salesSyncPromise, auxSyncPromise, staffPurgePromise].filter(Boolean)
     );
     try {
       await closeStorePools();

@@ -1,4 +1,4 @@
-import { createContext, useEffect, useState } from "react";
+import { createContext, useCallback, useEffect, useState } from "react";
 import { api, API_MODE_KEY, OFFLINE_TOKEN_KEY } from "../utils/api";
 
 export const AuthContext = createContext(null);
@@ -84,6 +84,16 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const switchStore = useCallback(async (storeId) => {
+    const result = await api("/api/auth/select-store", "POST", { storeId });
+    const tokenStorage = localStorage.getItem("token") ? localStorage : sessionStorage;
+    tokenStorage.setItem("token", result.token);
+    localStorage.setItem("user", JSON.stringify(result.user));
+    localStorage.setItem("storeId", result.user.storeId);
+    setUser(result.user);
+    return result.user;
+  }, []);
+
   /**
    * 🚪 Logout handler
    */
@@ -105,6 +115,7 @@ export const AuthProvider = ({ children }) => {
         loading,
         isAuthenticated: !!user,
         loginUser,
+        switchStore,
         logoutUser,
       }}
     >

@@ -550,3 +550,90 @@ test("configured administrator database failures do not fall through to another 
     false,
   );
 });
+
+test("a missing previously configured admin profile reports 503 without switching to a store profile", async () => {
+  const controlStatements = [];
+  let adminProfileAvailable = true;
+  const service = createStoreDatabaseService({
+    controlQuery: async (sql, params = []) => {
+      controlStatements.push({ sql, params });
+      if (sql.includes("FROM smartstock_admin_database_configs")) {
+        return {
+          rows: adminProfileAvailable
+            ? [{
+              ciphertext: JSON.stringify({
+                connectionString: "postgresql://store-user:store-password@8.8.8.8:5432/admin-1",
+                caCertificate: null,
+              }),
+                iv: "",
+                auth_tag: "",
+                schema_version: null,
+                updated_at: "2026-12-10T00:00:00.000Z",
+              }]
+            : [],
+        };
+      }
+      if (sql.includes("FROM smartstock_tenant_database_configs")) {
+        return {
+          rows: [{
+            ciphertext: "postgresql://other-user:other-password@8.8.8.8:5432/legacy-store",
+            iv: "",
+            auth_tag: "",
+            schema_version: null,
+          }],
+        };
+      }
+      return { rows: [] };
+    },
+    decrypt: ({ ciphertext }) => ciphertext,
+    lookupHost: async () => [{ address: "8.8.8.8" }],
+    PoolClass: class FakePool {
+      on() {}
+
+      async connect() {
+        return {
+          async query(sql) {
+            if (sql.includes("to_regclass('public.smartstock_schema_migrations')")) {
+              return { rows: [{ table_name: null }] };
+            }
+            if (sql.includes("information_schema.tables")) return { rows: [] };
+            if (sql.includes("to_regclass($1)")) {
+              return { rows: [{ table_name: "public.items" }] };
+            }
+            return { rows: [] };
+          },
+          release() {},
+        };
+      }
+
+      async query() {
+        return { rows: [{ database: "admin-1" }] };
+      }
+
+      async end() {}
+    },
+  });
+
+  try {
+    const active = await service.queryForStore("admin-1", "store-1", "SELECT tenant");
+    assert.equal(active.rows[0].database, "admin-1");
+
+    adminProfileAvailable = false;
+    await assert.rejects(
+      service.queryForStore("admin-1", "store-1", "SELECT tenant"),
+      (error) => error.statusCode === 503 &&
+        error.code === "ADMIN_DATABASE_UNAVAILABLE" &&
+        error.publicMessage.includes("Super Admin"),
+    );
+    assert.equal(
+      controlStatements.some(({ sql }) => sql.includes("FROM smartstock_tenant_database_configs")),
+      false,
+    );
+    assert.equal(
+      controlStatements.some(({ sql }) => sql === "SELECT tenant"),
+      false,
+    );
+  } finally {
+    await service.closeStorePools();
+  }
+});

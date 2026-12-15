@@ -3,6 +3,7 @@ const router = express.Router();
 
 const {
   financialSummary,
+  topProducts,
   balanceSheet,
   cashVsCredit,
   employeeExpenseReport,
@@ -19,6 +20,7 @@ const requireAdmin = require("../middleware/adminMiddleware");
 /* ===================== REPORT ROUTES ===================== */
 
 router.get("/financial", protect, financialSummary);
+router.get("/top-products", protect, topProducts);
 router.get("/balance-sheet", protect, balanceSheet);
 router.get("/cash-vs-credit", protect, cashVsCredit);
 router.get("/employees", protect, employeeExpenseReport);

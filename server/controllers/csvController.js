@@ -27,7 +27,7 @@ exports.exportCSV = asyncHandler(async (req, res) => {
         `SELECT id, full_name, phone, email, position,
                 adminId AS admin_id, storeId AS store_id, createdAt AS created_at
          FROM local_employees
-         WHERE adminId = ? AND storeId = ?`,
+         WHERE adminId = ? AND storeId = ? AND deletedAt IS NULL`,
         [String(admin_id), String(store_id)]
     );
   } else {

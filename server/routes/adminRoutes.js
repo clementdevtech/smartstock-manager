@@ -5,6 +5,7 @@ const {
   getUsers,
   updateUserPermissions,
   resetPassword,
+  deleteUser,
 } = require("../controllers/adminController");
 const {
   getAdminDatabaseConfig,
@@ -26,6 +27,7 @@ router.use(requireAdmin);
 router.post("/users", requireStoreAdmin, createUser);
 router.get("/users", requireStoreAdmin, getUsers);
 router.put("/users/:id/permissions", requireStoreAdmin, updateUserPermissions);
+router.delete("/users/:id", requireStoreAdmin, deleteUser);
 router.post("/reset-password", requireStoreAdmin, resetPassword);
 router.get("/database", requireStoreAdmin, getAdminDatabaseConfig);
 router.put("/database", requireStoreAdmin, saveAdminDatabaseConfig);

@@ -15,8 +15,8 @@ test("platform sales analytics aggregate each store's tenant database", async ()
     if (sql.includes("SELECT u.id::text AS")) {
       return {
         rows: [
-          { adminId: "admin-1", storeId: "store-1" },
-          { adminId: "admin-2", storeId: "store-2" },
+          { adminId: "admin-1", storeId: "store-1", online: true },
+          { adminId: "admin-1", storeId: "store-2", online: false },
         ],
       };
     }
@@ -65,6 +65,10 @@ test("platform sales analytics aggregate each store's tenant database", async ()
     await controller.getPlatformStatus({}, response, assert.fail);
 
     assert.equal(response.body.salesAnalyticsPartial, false);
+    assert.equal(response.body.adminCount, 1);
+    assert.equal(response.body.onlineAdmins, 1);
+    assert.equal(response.body.adminAccounts.length, 1);
+    assert.equal(response.body.adminAccounts[0].stores.length, 2);
     assert.equal(response.body.monthSalesByCurrency[0].transactions, 2);
     assert.equal(response.body.monthSalesByCurrency[0].sales, 40);
     assert.equal(response.body.monthPaymentsByMethod[0].collected, 20);

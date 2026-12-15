@@ -1,4 +1,5 @@
 const bcrypt = require("bcryptjs");
+const asyncHandler = require("express-async-handler");
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 
@@ -7,6 +8,7 @@ const db = require("../sqlite");            // SQLite (offline)
 const sendEmail = require("../utils/email");
 const { parsePermissions } = require("../utils/staffAccess");
 const { ensureStaffAccessTable } = require("../services/staffAccessService");
+const { ensureAdminRecoverySchema } = require("../services/adminRecoveryService");
 const storeDatabase = require("../services/storeDatabase");
 
 /* =====================================================
@@ -421,12 +423,16 @@ exports.loginUser = async (req, res) => {
     let controlDatabaseUnavailable = false;
     let adminResult;
     try {
+      await ensureAdminRecoverySchema(query);
       adminResult = await query(
         `
         SELECT u.*, s.id AS store_id, s.name AS store_name
         FROM users u
         LEFT JOIN stores s ON s.admin_id = u.id
-        WHERE LOWER(u.email) = $1 AND u.role IN ('admin', 'superadmin')
+        WHERE LOWER(u.email) = $1
+          AND u.role IN ('admin', 'superadmin')
+          AND u.deleted_at IS NULL
+        ORDER BY s.id
         LIMIT 1
         `,
         [normalizedEmail]
@@ -489,6 +495,7 @@ exports.loginUser = async (req, res) => {
            JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
            LEFT JOIN stores s ON s.id::text = sa.store_id
            WHERE LOWER(u.email) = $1 AND sa.role = 'store_manager'
+             AND sa.deleted_at IS NULL
            LIMIT 1`,
           [normalizedEmail],
         );
@@ -514,6 +521,7 @@ exports.loginUser = async (req, res) => {
           `SELECT name, email, password_hash, permissions
            FROM smartstock_staff_accounts
            WHERE admin_id = $1 AND store_id = $2 AND email = $3
+             AND deleted_at IS NULL
            LIMIT 1`,
           [String(manager.admin_id), String(manager.store_id), normalizedEmail],
         );
@@ -582,7 +590,7 @@ exports.loginUser = async (req, res) => {
        SQLITE AUTHENTICATION (EMPLOYEES ONLY)
     ===================================================== */
     const local = db.get(
-      `SELECT * FROM local_users WHERE email = ?`,
+      `SELECT * FROM local_users WHERE email = ? AND deletedAt IS NULL`,
       [normalizedEmail]
     );
 
@@ -658,6 +666,78 @@ exports.getStoreSetupStatus = async (req, res) => {
   }
 };
 
+exports.listAdminStores = asyncHandler(async (req, res) => {
+  if (String(req.user?.role || "").toLowerCase() !== "admin") {
+    return res.status(403).json({ message: "Store administrator access only" });
+  }
+  if (!dbStatus().connected) {
+    return res.status(503).json({ message: "Store selection requires a live control database." });
+  }
+
+  const adminId = String(req.user.adminId || req.user.id);
+  const { rows } = await query(
+    `SELECT s.id::text AS "storeId", s.name AS "storeName",
+            COALESCE(bs.address, '') AS location
+     FROM stores s
+     LEFT JOIN LATERAL (
+       SELECT address
+       FROM business_settings
+       WHERE admin_id::text = s.admin_id::text AND store_id::text = s.id::text
+       ORDER BY created_at ASC
+       LIMIT 1
+     ) bs ON true
+     WHERE s.admin_id::text = $1
+     ORDER BY s.name, s.id`,
+    [adminId],
+  );
+  return res.json({ stores: rows });
+});
+
+exports.selectAdminStore = asyncHandler(async (req, res) => {
+  if (String(req.user?.role || "").toLowerCase() !== "admin") {
+    return res.status(403).json({ message: "Store administrator access only" });
+  }
+  if (!dbStatus().connected) {
+    return res.status(503).json({ message: "Store selection requires a live control database." });
+  }
+
+  const storeId = typeof req.body?.storeId === "string" ? req.body.storeId.trim() : "";
+  if (!storeId || storeId.length > 128) {
+    return res.status(400).json({ message: "Select a valid store" });
+  }
+  const adminId = String(req.user.adminId || req.user.id);
+  const { rows } = await query(
+    `SELECT s.id::text AS "storeId", s.name AS "storeName",
+            COALESCE(bs.address, '') AS location
+     FROM stores s
+     LEFT JOIN LATERAL (
+       SELECT address
+       FROM business_settings
+       WHERE admin_id::text = s.admin_id::text AND store_id::text = s.id::text
+       ORDER BY created_at ASC
+       LIMIT 1
+     ) bs ON true
+     WHERE s.id::text = $1 AND s.admin_id::text = $2
+     LIMIT 1`,
+    [storeId, adminId],
+  );
+  const store = rows[0];
+  if (!store) return res.status(404).json({ message: "Store not found for this administrator" });
+
+  const user = {
+    id: String(req.user.id),
+    name: req.user.name,
+    email: req.user.email,
+    role: "admin",
+    adminId,
+    storeId: store.storeId,
+    storeName: store.storeName,
+    permissions: [],
+    isSuperAdmin: false,
+  };
+  return res.json({ user, token: generateToken(user) });
+});
+
 /* =====================================================
    9️⃣ GET CURRENT USER (ME)
 ===================================================== */ 
@@ -681,7 +761,11 @@ exports.requestPasswordReset = async (req, res) => {
   try {
     const { email } = req.body;
 
-    const pg = await query(`SELECT 1 FROM users WHERE email = $1`, [email]);
+    await ensureAdminRecoverySchema(query);
+    const pg = await query(
+      `SELECT 1 FROM users WHERE email = $1 AND deleted_at IS NULL`,
+      [email],
+    );
     const local = db.get(`SELECT 1 FROM local_users WHERE email = ?`, [email]);
 
     if (!pg.rowCount && !local)

@@ -1,8 +1,9 @@
 const jwt = require("jsonwebtoken");
-const { query } = require("../config/db"); // Postgres
+const { query, dbStatus } = require("../config/db"); // Postgres
 const db = require("../sqlite"); // SQLite (offline)
 const { parsePermissions } = require("../utils/staffAccess");
 const { ensureStaffAccessTable } = require("../services/staffAccessService");
+const { ensureAdminRecoverySchema } = require("../services/adminRecoveryService");
 const { requirePageAccess } = require("./pageAccess");
 
 /* =====================================================
@@ -47,15 +48,43 @@ const protect = async (req, res, next) => {
       email &&
       ["employee", "user"].includes(String(decoded.role || "").toLowerCase())
     );
+    const staffToken = Boolean(
+      email &&
+      ["employee", "user", "store_manager"].includes(String(decoded.role || "").toLowerCase())
+    );
 
     let user = null;
     let authSource = null;
+    let staffRevocationCheckFailed = false;
+
+    if (staffToken && dbStatus().connected && decoded.adminId && decoded.storeId) {
+      try {
+        await ensureStaffAccessTable(query);
+        const access = await query(
+          `SELECT sa.deleted_at
+           FROM users u
+           JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
+           WHERE LOWER(u.email) = $1
+             AND sa.admin_id = $2
+             AND sa.store_id = $3
+           LIMIT 1`,
+          [email.toLowerCase(), String(decoded.adminId), String(decoded.storeId)]
+        );
+        if (access.rows[0]?.deleted_at) {
+          return res.status(401).json({ message: "This staff account has been deleted" });
+        }
+      } catch (err) {
+        staffRevocationCheckFailed = true;
+        console.warn("Staff revocation check failed:", err.code || "database error");
+      }
+    }
 
     /* ===============================
        4️⃣ POSTGRES LOOKUP (ONLINE)
     =============================== */
     if (userId && !localStaffToken) {
       try {
+        await ensureAdminRecoverySchema(query);
         await ensureStaffAccessTable(query);
         const result = await query(
           `SELECT u.id, u.name, u.email,
@@ -65,16 +94,28 @@ const protect = async (req, res, next) => {
                   sa.admin_id AS "adminId",
                   sa.permissions
            FROM users u
-           LEFT JOIN stores s ON s.admin_id = u.id
+           LEFT JOIN stores s ON s.admin_id::text = u.id::text
+             AND (LOWER(u.role) <> 'admin' OR $2::text IS NULL OR s.id::text = $2::text)
            LEFT JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
            LEFT JOIN stores staff_store ON staff_store.id::text = sa.store_id
-           WHERE u.id = $1`,
-          [userId]
+           WHERE u.id = $1
+             AND u.deleted_at IS NULL
+             AND (sa.user_id IS NULL OR sa.deleted_at IS NULL)
+           ORDER BY s.id
+           LIMIT 1`,
+          [userId, decoded.storeId ? String(decoded.storeId) : null]
         );
 
         if (result.rows.length) {
           user = result.rows[0];
           authSource = "postgres";
+          if (
+            user.role?.toLowerCase() === "admin" &&
+            decoded.storeId &&
+            !user.storeId
+          ) {
+            return res.status(401).json({ message: "This store is not assigned to the administrator" });
+          }
         }
       } catch (err) {
         console.warn(
@@ -103,7 +144,7 @@ const protect = async (req, res, next) => {
         const local = await db.get(
           `SELECT id, email, COALESCE(name, storeName) AS name,
                   staffRole AS role, storeId, adminId, permissions
-           FROM local_users WHERE email = ?`,
+           FROM local_users WHERE email = ? AND deletedAt IS NULL`,
           [email.toLowerCase()]
         );
 
@@ -118,6 +159,15 @@ const protect = async (req, res, next) => {
 
     /* A verified token can authorize a cached session while Postgres is offline. */
     if (!user) {
+      if (
+        dbStatus().connected &&
+        ["admin", "superadmin"].includes(String(decoded.role || "").toLowerCase())
+      ) {
+        return res.status(401).json({ message: "This administrator account is no longer active" });
+      }
+      if (staffToken && dbStatus().connected && !staffRevocationCheckFailed) {
+        return res.status(401).json({ message: "Staff account is no longer active" });
+      }
       if (!userId || !["admin", "superadmin", "user", "store_manager", "employee"].includes(decoded.role)) {
         return res.status(401).json({ message: "Invalid token claims" });
       }

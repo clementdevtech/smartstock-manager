@@ -3,6 +3,7 @@ import { ArrowUpRight, BarChart3, Package, ShoppingCart } from "lucide-react";
 import { Link } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 import UserManagement from "../components/admin/UserManagement";
+import EmployeeDirectory from "../components/admin/EmployeeDirectory";
 import LowStockPanel from "../components/admin/LowStockPanel";
 import SalesTargetPanel from "../components/admin/SalesTargetPanel";
 import TargetProgressPanel from "../components/admin/TargetProgressPanel";
@@ -75,7 +76,7 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <AdminAnalytics />
+      <AdminAnalytics key={user?.storeId} storeId={user?.storeId} />
 
       <section aria-labelledby="quick-actions-title" className="space-y-3">
         <div className="flex items-end justify-between gap-4">
@@ -151,6 +152,26 @@ export default function Dashboard() {
             </p>
           </div>
           <UserManagement />
+        </section>
+      )}
+
+      {isAdmin && (
+        <section
+          aria-labelledby="employee-directory-title"
+          className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6"
+        >
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-700 dark:text-emerald-300">
+              Store personnel
+            </p>
+            <h2 id="employee-directory-title" className="mt-1 text-xl font-bold tracking-tight">
+              Employee records
+            </h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              Removed employee records remain recoverable by a Super Admin for 30 days.
+            </p>
+          </div>
+          <EmployeeDirectory />
         </section>
       )}
 

@@ -32,3 +32,7 @@ export const resetUserPassword = async (email, password) => {
     password,
   });
 };
+
+export const deleteUserAccount = async (userId) => {
+  return await api(`/api/admin/users/${encodeURIComponent(userId)}`, "DELETE");
+};

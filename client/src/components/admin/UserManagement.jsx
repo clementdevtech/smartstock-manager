@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound, Save, Shield, UserPlus, X } from "lucide-react";
+import { KeyRound, Save, Shield, Trash2, UserPlus, X } from "lucide-react";
 import {
   createUser,
+  deleteUserAccount,
   getUsers,
   resetUserPassword,
   updateUserPermissions,
@@ -27,6 +28,7 @@ export default function UserManagement() {
   const [editingPermissionsId, setEditingPermissionsId] = useState(null);
   const [permissionDraft, setPermissionDraft] = useState([]);
   const [savingPermissionsId, setSavingPermissionsId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -124,6 +126,24 @@ export default function UserManagement() {
       setError(err.message || "Could not update staff permissions");
     } finally {
       setSavingPermissionsId(null);
+    }
+  };
+
+  const deleteAccount = async (user) => {
+    if (!window.confirm(
+      `Remove ${user.name || user.email} from this store? Their access will stop immediately. The account can be restored by a Super Admin for 30 days before permanent deletion.`,
+    )) return;
+    setError("");
+    setNotice("");
+    setDeletingId(String(user.id));
+    try {
+      await deleteUserAccount(user.id);
+      setNotice(`Removed ${user.name || user.email}. A Super Admin can restore the account for 30 days.`);
+      await load();
+    } catch (err) {
+      setError(err.message || "Could not remove the staff account");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -303,6 +323,15 @@ export default function UserManagement() {
                 {resettingEmail === user.email ? "Saving…" : "Reset"}
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => deleteAccount(user)}
+              disabled={deletingId === String(user.id)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
+            >
+              <Trash2 size={15} />
+              {deletingId === String(user.id) ? "Removing…" : "Remove account"}
+            </button>
           </article>
         ))}
       </div>

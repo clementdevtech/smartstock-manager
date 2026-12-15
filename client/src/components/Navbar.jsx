@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { AuthContext } from "../context/AuthContext";
 import BrandMark from "./BrandMark";
+import StoreSwitcher from "./StoreSwitcher";
 
 const storeGroups = [
   {
@@ -164,6 +165,7 @@ function SidebarContent({
         <p className="mt-2 truncate text-sm font-medium">
           {user?.storeName || user?.email || "Store workspace"}
         </p>
+        {!collapsed && <StoreSwitcher user={user} />}
       </div>}
 
       <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-3 py-5" aria-label="Main navigation">

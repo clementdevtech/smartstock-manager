@@ -64,54 +64,90 @@ const listProductKeys = asyncHandler(async (req, res) => {
 });
 
 const createAdmin = asyncHandler(async (req, res) => {
-  const { email, password, storeName, phone } = req.body || {};
+  const { email, password, storeName, phone, storeLocation = "" } = req.body || {};
   if (
     typeof email !== "string" ||
-    typeof password !== "string" ||
     typeof storeName !== "string" ||
+    typeof storeLocation !== "string" ||
+    (phone != null && typeof phone !== "string") ||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
-    password.length < 12 ||
-    password.length > 128 ||
-    !storeName.trim()
+    storeName.trim().length === 0 ||
+    storeLocation.length > 500 ||
+    (password != null && password !== "" &&
+      (typeof password !== "string" || password.length < 12 || password.length > 128))
   ) {
     return res.status(400).json({
-      message: "Provide a valid email, store name, and password of 12–128 characters",
+      message: "Provide a valid administrator email, store name, optional location, and a 12–128 character password for new administrators",
     });
   }
 
   const normalizedEmail = email.trim().toLowerCase();
   const normalizedStoreName = storeName.trim();
-  const hashedPassword = await bcrypt.hash(password, 12);
-  const productKey = generateProductKey();
+  const normalizedLocation = storeLocation.trim();
   const client = await getPool().connect();
 
   try {
     await client.query("BEGIN");
 
-    await client.query(
-      `INSERT INTO product_keys (key, used, assigned_email)
-       VALUES ($1, true, $2)`,
-      [productKey, normalizedEmail]
+    const existing = await client.query(
+      `SELECT id, name, email, role, deleted_at
+       FROM users
+       WHERE LOWER(email) = $1
+       LIMIT 1
+       FOR UPDATE`,
+      [normalizedEmail],
     );
+    let admin = existing.rows[0] || null;
+    let productKey = null;
+    const reusedAdmin = Boolean(admin);
 
-    const userResult = await client.query(
-      `INSERT INTO users (name, email, phone, password, role)
-       VALUES ($1, $2, $3, $4, 'admin')
-       RETURNING id, name, email, role`,
-      [normalizedStoreName, normalizedEmail, phone || null, hashedPassword]
-    );
-    const admin = userResult.rows[0];
+    if (admin?.deleted_at) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        message: "That administrator is in the 30-day recovery period. Restore the account before adding a store.",
+      });
+    }
 
-    await client.query(
-      `INSERT INTO licensed_users (email, product_key, activated, activated_at)
-       VALUES ($1, $2, true, now())
-       ON CONFLICT (email)
-       DO UPDATE SET
-         product_key = EXCLUDED.product_key,
-         activated = true,
-         activated_at = now()`,
-      [normalizedEmail, productKey]
-    );
+    if (admin && String(admin.role).toLowerCase() !== "admin") {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        message: "That email belongs to a non-administrator account. Use a different email.",
+      });
+    }
+
+    if (!admin) {
+      if (typeof password !== "string" || password.length < 12 || password.length > 128) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          message: "A new administrator requires a 12–128 character initial password.",
+        });
+      }
+      const hashedPassword = await bcrypt.hash(password, 12);
+      productKey = generateProductKey();
+      await client.query(
+        `INSERT INTO product_keys (key, used, assigned_email)
+         VALUES ($1, true, $2)`,
+        [productKey, normalizedEmail]
+      );
+      const userResult = await client.query(
+        `INSERT INTO users (name, email, phone, password, role)
+         VALUES ($1, $2, $3, $4, 'admin')
+         RETURNING id, name, email, role`,
+        [normalizedStoreName, normalizedEmail, phone?.trim() || null, hashedPassword]
+      );
+      admin = userResult.rows[0];
+
+      await client.query(
+        `INSERT INTO licensed_users (email, product_key, activated, activated_at)
+         VALUES ($1, $2, true, now())
+         ON CONFLICT (email)
+         DO UPDATE SET
+           product_key = EXCLUDED.product_key,
+           activated = true,
+           activated_at = now()`,
+        [normalizedEmail, productKey]
+      );
+    }
 
     const storeResult = await client.query(
       `INSERT INTO stores (name, admin_id)
@@ -122,15 +158,18 @@ const createAdmin = asyncHandler(async (req, res) => {
     const storeId = storeResult.rows[0].id;
 
     await client.query(
-      `INSERT INTO business_settings (store_id, admin_id, currency, tax_rate)
-       VALUES ($1, $2, $3, $4)`,
-      [storeId, admin.id, "USD", 0.15]
+      `INSERT INTO business_settings
+         (store_id, admin_id, name, address, phone, email, currency, tax_rate)
+       VALUES ($1, $2, $3, $4, '', '', $5, $6)`,
+      [storeId, admin.id, normalizedStoreName, normalizedLocation, "USD", 0.15]
     );
 
     await client.query("COMMIT");
 
     return res.status(201).json({
       admin: { ...admin, storeId },
+      store: { id: storeId, name: normalizedStoreName, location: normalizedLocation },
+      reusedAdmin,
       productKey,
     });
   } catch (err) {
@@ -163,7 +202,7 @@ const getPlatformStatus = asyncHandler(async (_req, res) => {
     LEFT JOIN stores s ON s.admin_id::text = u.id::text
     LEFT JOIN smartstock_account_activity a
       ON a.admin_id = u.id::text AND a.store_id = s.id::text
-    WHERE LOWER(u.role) = 'admin'
+    WHERE LOWER(u.role) = 'admin' AND u.deleted_at IS NULL
     ORDER BY u.name, s.name
   `);
 
@@ -258,13 +297,50 @@ const getPlatformStatus = asyncHandler(async (_req, res) => {
   const topProducts = [...productsByCurrency.values()]
     .sort((a, b) => b.units_sold - a.units_sold)
     .slice(0, 10);
+  const adminAccountMap = new Map();
+  for (const admin of admins) {
+    let account = adminAccountMap.get(admin.adminId);
+    if (!account) {
+      account = {
+        adminId: admin.adminId,
+        name: admin.name,
+        email: admin.email,
+        stores: [],
+        lastSeenAt: admin.lastSeenAt || null,
+        online: Boolean(admin.online),
+      };
+      adminAccountMap.set(admin.adminId, account);
+    }
+    if (
+      admin.storeId &&
+      !account.stores.some((store) => store.storeId === admin.storeId)
+    ) {
+      account.stores.push({
+        storeId: admin.storeId,
+        storeName: admin.storeName,
+      });
+    }
+    if (admin.lastSeenAt && (
+      !account.lastSeenAt ||
+      new Date(admin.lastSeenAt) > new Date(account.lastSeenAt)
+    )) {
+      account.lastSeenAt = admin.lastSeenAt;
+    }
+    account.online ||= Boolean(admin.online);
+  }
+  const adminAccounts = [...adminAccountMap.values()]
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  const adminCount = adminAccounts.length;
+  const onlineAdmins = adminAccounts.filter((admin) => admin.online).length;
 
   res.json({
     databaseConnected: dbStatus().connected,
     storeCount,
+    adminCount,
     monthSalesByCurrency,
     monthPaymentsByMethod,
-    onlineAdmins: admins.filter((admin) => admin.online).length,
+    onlineAdmins,
+    adminAccounts,
     admins,
     topProducts,
     salesAnalyticsPartial: salesAnalyticsUnavailableStores.length > 0,

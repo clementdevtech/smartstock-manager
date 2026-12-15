@@ -54,13 +54,16 @@ async function syncEmployees({
           group.adminId,
           group.storeId,
           `INSERT INTO smartstock_employees (
-             id, full_name, phone, email, position, admin_id, store_id, created_at
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+             id, full_name, phone, email, position, admin_id, store_id, created_at,
+             deleted_at, deleted_by
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
            ON CONFLICT (id) DO UPDATE SET
              full_name = EXCLUDED.full_name,
              phone = EXCLUDED.phone,
              email = EXCLUDED.email,
-             position = EXCLUDED.position
+             position = EXCLUDED.position,
+             deleted_at = EXCLUDED.deleted_at,
+             deleted_by = EXCLUDED.deleted_by
            WHERE smartstock_employees.admin_id = EXCLUDED.admin_id
              AND smartstock_employees.store_id = EXCLUDED.store_id
            RETURNING id`,
@@ -73,6 +76,8 @@ async function syncEmployees({
             group.adminId,
             group.storeId,
             toIso(employee.createdAt),
+            employee.deletedAt || null,
+            employee.deletedBy || null,
           ]
         );
         if (!result.rows.length) {
@@ -104,7 +109,7 @@ async function syncEmployees({
         group.adminId,
         group.storeId,
         `SELECT id::text AS id, full_name, phone, email, position,
-                admin_id, store_id, created_at
+                admin_id, store_id, created_at, deleted_at, deleted_by
          FROM smartstock_employees
          WHERE admin_id = $1 AND store_id = $2
          ORDER BY created_at DESC`,
@@ -114,15 +119,18 @@ async function syncEmployees({
         database.run(
           `INSERT INTO local_employees (
              id, full_name, phone, email, position, adminId, storeId,
-             syncStatus, retryCount, createdAt, updatedAt, syncedAt
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?, CURRENT_TIMESTAMP)
+             syncStatus, retryCount, createdAt, updatedAt, syncedAt,
+             deletedAt, deletedBy
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'synced', 0, ?, ?, CURRENT_TIMESTAMP, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              full_name = excluded.full_name,
              phone = excluded.phone,
              email = excluded.email,
              position = excluded.position,
              updatedAt = excluded.updatedAt,
-             syncedAt = CURRENT_TIMESTAMP
+             syncedAt = CURRENT_TIMESTAMP,
+             deletedAt = excluded.deletedAt,
+             deletedBy = excluded.deletedBy
            WHERE local_employees.adminId = excluded.adminId
              AND local_employees.storeId = excluded.storeId
              AND local_employees.syncStatus = 'synced'`,
@@ -136,6 +144,8 @@ async function syncEmployees({
             String(employee.store_id),
             toIso(employee.created_at),
             toIso(employee.created_at),
+            employee.deleted_at ? toIso(employee.deleted_at) : null,
+            employee.deleted_by || null,
           ]
         );
       }

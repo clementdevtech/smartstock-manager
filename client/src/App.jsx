@@ -247,7 +247,7 @@ function AppContent() {
                 />
               )}
 
-              <Routes>
+              <Routes key={user?.storeId || "unscoped"}>
               <Route
                 path="/"
                 element={

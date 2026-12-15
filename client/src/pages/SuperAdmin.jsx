@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Shield,
   Store,
+  Trash2,
   UserPlus,
 } from "lucide-react";
 import {
@@ -32,6 +33,8 @@ import { api } from "../utils/api";
 import ActivityFeed from "../components/admin/ActivityFeed";
 import PaginationControls from "../components/PaginationControls";
 import AuthExperienceSettings from "../components/admin/AuthExperienceSettings";
+import DeletedStaffRecovery from "../components/admin/DeletedStaffRecovery";
+import DeletedAdminRecovery from "../components/admin/DeletedAdminRecovery";
 
 const CHART_COLORS = ["#7c3aed", "#a78bfa", "#34d399", "#059669", "#f59e0b", "#0ea5e9"];
 const ADMIN_PAGE_SIZE = 10;
@@ -39,6 +42,7 @@ const PRODUCT_KEY_PAGE_SIZE = 8;
 
 const initialAdmin = {
   storeName: "",
+  storeLocation: "",
   email: "",
   phone: "",
   password: "",
@@ -75,7 +79,7 @@ export default function SuperAdmin() {
   const navigate = useNavigate();
   const location = useLocation();
   const requestedSection = location.pathname.replace(/^\/super-admin\/?/, "").split("/")[0];
-  const validSections = ["overview", "admins", "databases", "keys", "payments", "activity", "branding"];
+  const validSections = ["overview", "admins", "databases", "keys", "payments", "activity", "branding", "recovery"];
   const activeSection = validSections.includes(requestedSection) ? requestedSection : "overview";
   const goToSection = (section) =>
     navigate(section === "overview" ? "/super-admin" : `/super-admin/${section}`);
@@ -116,6 +120,9 @@ export default function SuperAdmin() {
   const [copiedKey, setCopiedKey] = useState("");
   const [adminPage, setAdminPage] = useState(1);
   const [analyticsCurrency, setAnalyticsCurrency] = useState("");
+  const [deletingAdminId, setDeletingAdminId] = useState("");
+  const [adminActionError, setAdminActionError] = useState("");
+  const [adminActionNotice, setAdminActionNotice] = useState("");
 
   const refreshProductKeys = useCallback(async (page = productKeyPage, status = productKeyStatus) => {
     setLoadingProductKeys(true);
@@ -240,6 +247,7 @@ export default function SuperAdmin() {
       setStoreDatabaseCaFiles((files) => ({ ...files, [storeId]: null }));
       await refreshStoreDatabaseConfigs();
     } catch (err) {
+      console.error("Error saving store database:", err.message || err);
       setStoreDatabaseError(err.message || "Could not verify and save this database");
     } finally {
       setSavingStoreDatabase("");
@@ -360,6 +368,30 @@ export default function SuperAdmin() {
     }
   };
 
+  const deleteAdminAccount = async (admin) => {
+    if (!window.confirm(
+      `Remove ${admin.name || admin.email}'s admin access? Their stores and business data will be retained. A Super Admin can restore the account for 30 days; after that, its login details will be anonymized.`,
+    )) return;
+
+    setDeletingAdminId(String(admin.adminId));
+    setAdminActionError("");
+    setAdminActionNotice("");
+    try {
+      await api(
+        `/api/super-admin/admins/${encodeURIComponent(admin.adminId)}`,
+        "DELETE",
+      );
+      setAdminActionNotice(
+        `${admin.name || admin.email} was removed. Their stores and business data remain available.`,
+      );
+      await refreshPlatformStatus();
+    } catch (err) {
+      setAdminActionError(err.message || "Could not remove this administrator");
+    } finally {
+      setDeletingAdminId("");
+    }
+  };
+
   const copyProductKey = async (key) => {
     setCopyError("");
     try {
@@ -387,9 +419,10 @@ export default function SuperAdmin() {
     }
   };
 
-  const admins = platformStatus?.admins || [];
-  const adminPageCount = Math.max(1, Math.ceil(admins.length / ADMIN_PAGE_SIZE));
-  const visibleAdmins = admins.slice(
+  const adminAccounts = platformStatus?.adminAccounts || [];
+  const adminCount = Number(platformStatus?.adminCount || 0);
+  const adminPageCount = Math.max(1, Math.ceil(adminAccounts.length / ADMIN_PAGE_SIZE));
+  const visibleAdmins = adminAccounts.slice(
     (adminPage - 1) * ADMIN_PAGE_SIZE,
     adminPage * ADMIN_PAGE_SIZE
   );
@@ -400,7 +433,7 @@ export default function SuperAdmin() {
   }));
   const adminStatusData = [
     { name: "Online", value: Number(platformStatus?.onlineAdmins || 0) },
-    { name: "Offline", value: Math.max(0, admins.length - Number(platformStatus?.onlineAdmins || 0)) },
+    { name: "Offline", value: Math.max(0, adminCount - Number(platformStatus?.onlineAdmins || 0)) },
   ].filter((entry) => entry.value > 0);
   const platformCurrencies = (platformStatus?.monthSalesByCurrency || []).map((row) => row.currency);
   const chartCurrency = platformCurrencies.includes(analyticsCurrency)
@@ -445,7 +478,7 @@ export default function SuperAdmin() {
       )}
 
       <nav
-        className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900 sm:grid-cols-4 lg:grid-cols-7"
+        className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-white p-2 dark:border-slate-800 dark:bg-slate-900 sm:grid-cols-4 lg:grid-cols-8"
         aria-label="Control center sections"
         role="tablist"
       >
@@ -457,6 +490,7 @@ export default function SuperAdmin() {
           { id: "payments", label: "Payment setup", icon: CreditCard },
           { id: "activity", label: "Activity log", icon: Activity },
           { id: "branding", label: "Auth & splash", icon: PanelsTopLeft },
+          { id: "recovery", label: "Recovery", icon: Trash2 },
         ].map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -500,6 +534,8 @@ export default function SuperAdmin() {
           </button>
         </div>
         {statusError && <p role="alert" className="text-sm text-rose-700">{statusError}</p>}
+        {adminActionError && <p role="alert" className="text-sm text-rose-700">{adminActionError}</p>}
+        {adminActionNotice && <p role="status" className="text-sm text-emerald-700">{adminActionNotice}</p>}
         {platformStatus?.salesAnalyticsPartial && (
           <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
             Sales analytics could not be loaded for {platformStatus.salesAnalyticsUnavailableStores?.length || 0} store(s). Check those stores&apos; database connections.
@@ -514,7 +550,7 @@ export default function SuperAdmin() {
               </div>
               <div className="rounded-2xl bg-slate-50 p-4 dark:bg-slate-950">
                 <p className="text-xs text-slate-500">Store administrators</p>
-                <p className="mt-1 text-2xl font-bold">{platformStatus.admins?.length || 0}</p>
+                <p className="mt-1 text-2xl font-bold">{adminCount}</p>
               </div>
               <div className="rounded-2xl bg-slate-50 p-4 dark:bg-slate-950">
                 <p className="text-xs text-slate-500">Online now</p>
@@ -630,13 +666,14 @@ export default function SuperAdmin() {
               </section>
             </div>
             <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
-              <table className="w-full min-w-[42rem] text-left text-sm">
+              <table className="w-full min-w-[48rem] text-left text-sm">
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500 dark:bg-slate-950">
                   <tr>
                     <th className="px-4 py-3">Administrator</th>
                     <th className="px-4 py-3">Store</th>
                     <th className="px-4 py-3">Last active</th>
                     <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -646,7 +683,9 @@ export default function SuperAdmin() {
                         <p className="font-semibold">{admin.name || "Unnamed admin"}</p>
                         <p className="text-xs text-slate-500">{admin.email}</p>
                       </td>
-                      <td className="px-4 py-3">{admin.storeName || "No store"}</td>
+                      <td className="px-4 py-3">
+                        {admin.stores?.map((store) => store.storeName).filter(Boolean).join(", ") || "No store"}
+                      </td>
                       <td className="px-4 py-3 text-slate-500">
                         {admin.lastSeenAt ? new Date(admin.lastSeenAt).toLocaleString() : "No activity yet"}
                       </td>
@@ -659,6 +698,18 @@ export default function SuperAdmin() {
                           {admin.online ? "Online" : "Offline"}
                         </span>
                       </td>
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          aria-label={`Delete administrator ${admin.name || admin.email}`}
+                          onClick={() => deleteAdminAccount(admin)}
+                          disabled={deletingAdminId === String(admin.adminId)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                        >
+                          <Trash2 size={14} />
+                          {deletingAdminId === String(admin.adminId) ? "Removing…" : "Delete admin"}
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -667,7 +718,7 @@ export default function SuperAdmin() {
             <PaginationControls
               page={adminPage}
               pageCount={adminPageCount}
-              total={admins.length}
+              total={adminAccounts.length}
               onPageChange={setAdminPage}
             />
           </>
@@ -683,6 +734,13 @@ export default function SuperAdmin() {
       {activeSection === "branding" && (
         <div id="control-panel-branding" role="tabpanel" aria-labelledby="control-tab-branding">
           <AuthExperienceSettings />
+        </div>
+      )}
+
+      {activeSection === "recovery" && (
+        <div className="space-y-4">
+          <DeletedStaffRecovery />
+          <DeletedAdminRecovery />
         </div>
       )}
 
@@ -1151,9 +1209,9 @@ export default function SuperAdmin() {
               <UserPlus size={21} />
             </span>
             <div>
-              <h2 className="text-lg font-bold tracking-tight">Create a store administrator</h2>
+              <h2 className="text-lg font-bold tracking-tight">Add a store administrator</h2>
               <p className="mt-1 text-sm leading-5 text-slate-500 dark:text-slate-400">
-                Provision the administrator, store, and active license together.
+                An existing administrator email reuses that account and adds a store. New emails create a new administrator.
               </p>
             </div>
           </div>
@@ -1168,6 +1226,17 @@ export default function SuperAdmin() {
                 value={adminForm.storeName}
                 onChange={(event) => setAdminForm({ ...adminForm, storeName: event.target.value })}
                 required
+              />
+            </label>
+            <label className="space-y-1.5 text-sm font-medium sm:col-span-2">
+              <span>Store location <span className="font-normal text-slate-400">optional</span></span>
+              <input
+                className={fieldClass}
+                autoComplete="street-address"
+                placeholder="Address or area"
+                value={adminForm.storeLocation}
+                onChange={(event) => setAdminForm({ ...adminForm, storeLocation: event.target.value })}
+                maxLength={500}
               />
             </label>
             <label className="space-y-1.5 text-sm font-medium">
@@ -1194,7 +1263,7 @@ export default function SuperAdmin() {
               />
             </label>
             <label className="space-y-1.5 text-sm font-medium sm:col-span-2">
-              <span>Initial password</span>
+              <span>Initial password <span className="font-normal text-slate-400">only for a new administrator</span></span>
               <input
                 className={fieldClass}
                 type="password"
@@ -1204,7 +1273,6 @@ export default function SuperAdmin() {
                 placeholder="At least 12 characters"
                 value={adminForm.password}
                 onChange={(event) => setAdminForm({ ...adminForm, password: event.target.value })}
-                required
               />
             </label>
             <button
@@ -1213,7 +1281,7 @@ export default function SuperAdmin() {
               disabled={creatingAdmin}
             >
               <Store size={17} />
-              {creatingAdmin ? "Creating administrator…" : "Create administrator"}
+              {creatingAdmin ? "Saving store…" : "Create administrator / add store"}
             </button>
           </form>
 
@@ -1223,19 +1291,21 @@ export default function SuperAdmin() {
               className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100"
             >
               <p className="font-semibold">
-                Administrator created: {createdAdmin.admin.email}
+                {createdAdmin.reusedAdmin ? "Store added to existing administrator" : "Administrator created"}: {createdAdmin.admin.email}
               </p>
-              <p className="text-sm">
+              <p className="text-sm">Store: {createdAdmin.store?.name || createdAdmin.admin.storeId}</p>
+              {createdAdmin.store?.location && <p className="text-sm">Location: {createdAdmin.store.location}</p>}
+              {createdAdmin.productKey && <p className="text-sm">
                 Active license key: <span className="break-all font-mono">{createdAdmin.productKey}</span>
-              </p>
-              <button
+              </p>}
+              {createdAdmin.productKey && <button
                 type="button"
                 onClick={() => copyProductKey(createdAdmin.productKey)}
                 className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-800"
               >
                 {copiedKey === createdAdmin.productKey ? <Check size={16} /> : <Copy size={16} />}
                 {copiedKey === createdAdmin.productKey ? "Copied" : "Copy assigned key"}
-              </button>
+              </button>}
             </div>
           )}
         </section>

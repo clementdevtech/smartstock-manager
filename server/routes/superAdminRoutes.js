@@ -26,6 +26,15 @@ const {
   uploadExperienceMedia,
   deleteExperienceMedia,
 } = require("../controllers/authExperienceController");
+const {
+  listDeletedStaff,
+  restoreDeletedStaff,
+} = require("../controllers/staffRecoveryController");
+const {
+  deleteAdminAccount,
+  listDeletedAdmins,
+  restoreDeletedAdmin,
+} = require("../controllers/adminRecoveryController");
 const multer = require("multer");
 
 const router = express.Router();
@@ -52,7 +61,12 @@ router.delete("/auth-experience/media", deleteExperienceMedia);
 router.post("/product-keys", createProductKey);
 router.get("/product-keys", listProductKeys);
 router.post("/admins", createAdmin);
+router.delete("/admins/:adminId", deleteAdminAccount);
 router.get("/platform-status", getPlatformStatus);
+router.get("/staff-recycle-bin", listDeletedStaff);
+router.post("/staff-recycle-bin/restore", restoreDeletedStaff);
+router.get("/admin-recycle-bin", listDeletedAdmins);
+router.post("/admin-recycle-bin/restore", restoreDeletedAdmin);
 router.get("/integrations", getPlatformIntegrations);
 router.put("/integrations/:provider", savePlatformIntegration);
 router.get("/store-databases", getStoreDatabaseConfigs);

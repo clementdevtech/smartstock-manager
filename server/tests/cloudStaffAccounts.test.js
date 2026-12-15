@@ -38,6 +38,7 @@ dbConfig.query = async (text, params = []) => {
       !state.user ||
       !state.access ||
       state.access.role !== "store_manager" ||
+      state.access.deletedAt ||
       state.user.email !== params[0]
     ) {
       return { rowCount: 0, rows: [] };
@@ -78,6 +79,21 @@ dbConfig.query = async (text, params = []) => {
   }
 
   if (sql.startsWith("UPDATE smartstock_staff_access")) {
+    if (sql.includes("deleted_at = COALESCE")) {
+      if (
+        state.user?.id === params[0] &&
+        state.access?.adminId === params[1] &&
+        state.access?.storeId === params[2]
+      ) {
+        state.access.deletedAt = new Date();
+        state.access.deletedBy = params[3];
+        return {
+          rowCount: 1,
+          rows: [{ role: state.access.role, deleted_at: state.access.deletedAt }],
+        };
+      }
+      return { rowCount: 0, rows: [] };
+    }
     if (
       state.user?.id === params[1] &&
       state.access?.adminId === params[2] &&
@@ -170,6 +186,7 @@ const tenantPool = {
 
     if (sql.startsWith("SELECT name, email, password_hash, permissions")) {
       if (
+        !state.tenantManager?.deletedAt &&
         state.tenantManager?.adminId === params[0] &&
         state.tenantManager?.storeId === params[1] &&
         state.tenantManager?.email === params[2]
@@ -197,6 +214,18 @@ const tenantPool = {
     }
 
     if (sql.startsWith("UPDATE smartstock_staff_accounts")) {
+      if (sql.includes("deleted_at")) {
+        if (
+          state.tenantManager?.adminId === params[2] &&
+          state.tenantManager?.storeId === params[3] &&
+          state.tenantManager?.email === params[4]
+        ) {
+          state.tenantManager.deletedAt = params[0];
+          state.tenantManager.deletedBy = params[1];
+          return { rowCount: 1, rows: [] };
+        }
+        return { rowCount: 0, rows: [] };
+      }
       if (
         state.tenantManager?.adminId === params[1] &&
         state.tenantManager?.storeId === params[2] &&
@@ -217,6 +246,7 @@ const {
   getUsers,
   resetPassword,
   updateUserPermissions,
+  deleteUser,
 } = require("../controllers/adminController");
 const { loginUser, register } = require("../controllers/authController");
 
@@ -464,6 +494,47 @@ test("managers authenticate against their admin PostgreSQL and migrate legacy ac
     await bcrypt.compare("another-strong-password", state.tenantManager.password),
     true,
   );
+
+  const originalQueryForStore = storeDatabase.queryForStore;
+  storeDatabase.queryForStore = async (adminId, storeId, sql, params) => {
+    assert.equal(adminId, "admin-a");
+    assert.equal(storeId, "store-a");
+    assert.match(sql, /UPDATE smartstock_staff_accounts/);
+    assert.equal(params[4], "morgan@example.com");
+    state.tenantManager.deletedAt = params[0];
+    state.tenantManager.deletedBy = params[1];
+    return { rowCount: 1, rows: [] };
+  };
+  let deleted;
+  try {
+    deleted = await invoke(deleteUser, {
+      ...adminRequest(),
+      params: { id: String(created.body.user.id) },
+    });
+  } finally {
+    storeDatabase.queryForStore = originalQueryForStore;
+  }
+  assert.equal(deleted.statusCode, 200);
+  assert.ok(deleted.body.purgeAt);
+  assert.ok(state.access.deletedAt);
+  assert.ok(state.tenantManager.deletedAt);
+  assert.ok(sqlite.get(
+    "SELECT deletedAt FROM local_users WHERE id = ?",
+    [created.body.user.id],
+  ).deletedAt);
+
+  const hidden = await invoke(getUsers, adminRequest());
+  assert.deepEqual(hidden.body, []);
+  const blockedLogin = await invoke(loginUser, {
+    body: { email: "morgan@example.com", password: "another-strong-password" },
+  });
+  assert.equal(blockedLogin.statusCode, 401);
+
+  const duplicateDelete = await invoke(deleteUser, {
+    ...adminRequest(),
+    params: { id: String(created.body.user.id) },
+  });
+  assert.equal(duplicateDelete.statusCode, 409);
 });
 
 test.after(() => {

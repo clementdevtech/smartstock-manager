@@ -97,6 +97,7 @@ const getPolicy = asyncHandler(async (req, res) => {
         AND policy.store_id = sa.store_id
         AND policy.employee_email = LOWER(u.email)
        WHERE sa.admin_id = $1 AND sa.store_id = $2 AND sa.role = 'employee'
+         AND sa.deleted_at IS NULL
        ORDER BY u.name, u.email`,
       [tenant.adminId, tenant.storeId],
     ),
@@ -161,6 +162,7 @@ const updatePolicy = asyncHandler(async (req, res) => {
          FROM users u
          JOIN smartstock_staff_access sa ON sa.user_id = u.id::text
          WHERE sa.admin_id = $1 AND sa.store_id = $2 AND sa.role = 'employee'
+           AND sa.deleted_at IS NULL
            AND LOWER(u.email) = ANY($3::text[])`,
         [tenant.adminId, tenant.storeId, emails],
       );

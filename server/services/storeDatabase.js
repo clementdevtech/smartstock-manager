@@ -388,7 +388,14 @@ function createStoreDatabaseService({
       const config = result.rows[0];
       if (!config) {
         if (adminsRequiringDatabase.has(id)) {
-          throw new Error("Configured administrator database is unavailable; refusing to switch databases.");
+          throw Object.assign(
+            new Error("Configured administrator database is unavailable; refusing to switch databases."),
+            {
+              statusCode: 503,
+              code: "ADMIN_DATABASE_UNAVAILABLE",
+              publicMessage: "This store's configured administrator database is unavailable. Ask a Super Admin to restore or verify its database profile.",
+            },
+          );
         }
         adminDatabaseChecks.delete(id);
         return null;

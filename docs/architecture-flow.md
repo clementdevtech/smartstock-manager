@@ -252,6 +252,18 @@ flowchart TD
 - Superadmins can view profile status and set or remove admin-wide and
   per-store database profiles. Connection URLs and CA contents remain encrypted;
   profile removal does not delete the tenant database.
+- A control-database admin account can own multiple stores. Admins switch stores
+  from the dashboard, which issues a store-scoped session; manager and employee
+  access remains scoped to the assigned store.
+- Admins can soft-delete manager logins and employee directory records.
+  Superadmins can restore them during the 30-day recovery period; a scheduled
+  purge permanently removes expired records from local and tenant databases.
+- Superadmins can soft-delete admin access for 30 days and restore it during
+  that window. After expiry, the login details are anonymized while store
+  ownership and tenant business data remain intact.
+- If an administrator database profile disappears after being configured, the
+  API returns a service-unavailable error instead of silently routing requests
+  to a different database. A Super Admin must restore or verify that profile.
 - Sales analytics currently aggregates tenant databases when requested;
   ranking snapshots are not persisted to the control database. `/api/health`
   reports backend/PostgreSQL live status but does not store a health history.

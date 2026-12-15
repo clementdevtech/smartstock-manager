@@ -104,6 +104,10 @@ exports.financialSummary = asyncHandler(async (req, res) => {
       expenses: paidExpenses,
       netProfit: grossProfit - paidExpenses,
       supplierPayments: Number(supplier.supplierPayments || 0),
+      cashFlow:
+        Number(sale.collected || 0) -
+        paidExpenses -
+        Number(supplier.supplierPayments || 0),
       receivables: Number(credit.receivables || 0),
       transactions: Number(sale.transactions || 0),
     };
@@ -117,6 +121,36 @@ exports.financialSummary = asyncHandler(async (req, res) => {
     dailySales,
     paymentBreakdown,
   });
+});
+
+exports.topProducts = asyncHandler(async (req, res) => {
+  const { adminId, storeId } = getTenant(req);
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const from = String(req.query.from || `${currentMonth}-01`);
+  const to = String(req.query.to || new Date().toISOString().slice(0, 10));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+    return res.status(400).json({ message: "Provide a valid date range" });
+  }
+
+  const { rows } = await queryForStore(
+    adminId,
+    storeId,
+    `SELECT product->>'name' AS name,
+            sale.currency,
+            COALESCE(SUM((product->>'quantity')::numeric), 0) AS "unitsSold",
+            COALESCE(SUM((product->>'total')::numeric), 0) AS revenue
+     FROM smartstock_sales sale
+     CROSS JOIN LATERAL jsonb_array_elements(sale.items) AS product
+     WHERE sale.admin_id = $1 AND sale.store_id = $2
+       AND sale.voided = false
+       AND sale.sale_date >= $3::date
+       AND sale.sale_date < $4::date + INTERVAL '1 day'
+     GROUP BY product->>'name', sale.currency
+     ORDER BY SUM((product->>'quantity')::numeric) DESC, revenue DESC
+     LIMIT 10`,
+    [adminId, storeId, from, to],
+  );
+  return res.json({ products: rows, from, to });
 });
 
 /* =====================================================
@@ -457,7 +491,7 @@ exports.exportCSV = asyncHandler(async (req, res) => {
       `SELECT id, full_name, phone, email, position,
               adminId AS admin_id, storeId AS store_id, createdAt AS created_at
        FROM local_employees
-       WHERE adminId = ? AND storeId = ?`,
+       WHERE adminId = ? AND storeId = ? AND deletedAt IS NULL`,
       [String(adminId), String(storeId)]
     );
   } else {

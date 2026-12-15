@@ -28,14 +28,16 @@ const currencyAmount = (currency, value) =>
     maximumFractionDigits: 2,
   })}`;
 
-export default function AdminAnalytics() {
+export default function AdminAnalytics({ storeId }) {
   const [rows, setRows] = useState([]);
+  const [topProducts, setTopProducts] = useState([]);
   const [dailySales, setDailySales] = useState([]);
   const [paymentBreakdown, setPaymentBreakdown] = useState([]);
   const [selectedCurrency, setSelectedCurrency] = useState("");
   const [range, setRange] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [topProductsError, setTopProductsError] = useState("");
 
   const refresh = useCallback(async () => {
     const now = new Date();
@@ -44,18 +46,30 @@ export default function AdminAnalytics() {
     setLoading(true);
     setError("");
     try {
-      const result = await api(`/api/reports/financial?from=${from}&to=${to}`, "GET");
+      const [financialResult, productsResult] = await Promise.allSettled([
+        api(`/api/reports/financial?from=${from}&to=${to}`, "GET"),
+        api(`/api/reports/top-products?from=${from}&to=${to}`, "GET"),
+      ]);
+      if (financialResult.status === "rejected") throw financialResult.reason;
+      const result = financialResult.value;
       setRows(result.byCurrency || []);
       setDailySales(result.dailySales || []);
       setPaymentBreakdown(result.paymentBreakdown || []);
       setSelectedCurrency((current) => current || result.byCurrency?.[0]?.currency || "");
       setRange({ from: result.from, to: result.to });
+      if (productsResult.status === "fulfilled") {
+        setTopProducts(productsResult.value.products || []);
+        setTopProductsError("");
+      } else {
+        setTopProducts([]);
+        setTopProductsError(productsResult.reason.message || "Could not load top products");
+      }
     } catch (err) {
       setError(err.message || "Could not load business analytics");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [storeId]);
 
   const currencies = rows.map((row) => row.currency);
   const revenueSeries = dailySales
@@ -106,14 +120,47 @@ export default function AdminAnalytics() {
         <p className="text-sm text-slate-500">No financial activity recorded for this month.</p>
       )}
       {rows.map((row) => (
-        <div key={row.currency} className="grid gap-3 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-2 xl:grid-cols-5">
+        <div key={row.currency} className="grid gap-3 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-2 xl:grid-cols-6">
           <div><p className="text-xs text-slate-500">Revenue · {row.currency}</p><p className="mt-1 font-bold">{currencyAmount(row.currency, row.revenue)}</p></div>
           <div><p className="text-xs text-slate-500">Collected</p><p className="mt-1 font-bold">{currencyAmount(row.currency, row.collected)}</p></div>
+          <div><p className="text-xs text-slate-500">Cash flow</p><p className={`mt-1 font-bold ${row.cashFlow < 0 ? "text-rose-600" : "text-emerald-700 dark:text-emerald-300"}`}>{currencyAmount(row.currency, row.cashFlow)}</p><p className="text-[10px] text-slate-500">Collected minus paid expenses and supplier payments</p></div>
           <div><p className="text-xs text-slate-500">Net profit</p><p className={`mt-1 font-bold ${row.netProfit < 0 ? "text-rose-600" : "text-emerald-700 dark:text-emerald-300"}`}>{currencyAmount(row.currency, row.netProfit)}</p></div>
           <div><p className="text-xs text-slate-500">Receivables</p><p className="mt-1 font-bold">{currencyAmount(row.currency, row.receivables)}</p></div>
           <div><p className="text-xs text-slate-500">Transactions</p><p className="mt-1 font-bold">{Number(row.transactions || 0).toLocaleString()}</p></div>
         </div>
       ))}
+      <section className="space-y-3 border-t border-slate-100 pt-4 dark:border-slate-800">
+        <div>
+          <h3 className="font-semibold">Top-selling products</h3>
+          <p className="text-xs text-slate-500">This store only · {range ? `${range.from} to ${range.to}` : "This month"}</p>
+        </div>
+        {topProductsError && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{topProductsError}</p>}
+        {!topProductsError && topProducts.length === 0 && !loading && (
+          <p className="text-sm text-slate-500">No product sales in this date range.</p>
+        )}
+        {topProducts.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[32rem] text-left text-sm">
+              <thead className="text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="py-2 pr-3">Product</th>
+                  <th className="py-2 pr-3">Units sold</th>
+                  <th className="py-2">Revenue</th>
+                </tr>
+              </thead>
+              <tbody>
+                {topProducts.map((product) => (
+                  <tr key={`${product.name}:${product.currency}`} className="border-t border-slate-100 dark:border-slate-800">
+                    <td className="py-2 pr-3 font-medium">{product.name || "Unnamed product"}</td>
+                    <td className="py-2 pr-3">{Number(product.unitsSold || 0).toLocaleString()}</td>
+                    <td className="py-2">{currencyAmount(product.currency, product.revenue)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
       {rows.length > 0 && (
         <div className="grid min-w-0 gap-4 xl:grid-cols-2">
           <div className="min-w-0 rounded-2xl border border-slate-200 p-4 dark:border-slate-800">

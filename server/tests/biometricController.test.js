@@ -25,6 +25,8 @@ postgres.query = async (sql, params = []) => {
   if (
     statement.startsWith("CREATE TABLE IF NOT EXISTS smartstock_employee_biometric_policy") ||
     statement.startsWith("CREATE TABLE IF NOT EXISTS smartstock_staff_access") ||
+    statement.startsWith("ALTER TABLE smartstock_staff_access") ||
+    statement.startsWith("CREATE INDEX IF NOT EXISTS idx_smartstock_staff_access_deleted_at") ||
     statement.startsWith("CREATE INDEX IF NOT EXISTS idx_smartstock_staff_access_tenant")
   ) {
     return { rows: [] };
