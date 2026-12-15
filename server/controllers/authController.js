@@ -10,6 +10,7 @@ const { parsePermissions } = require("../utils/staffAccess");
 const { ensureStaffAccessTable } = require("../services/staffAccessService");
 const { ensureAdminRecoverySchema } = require("../services/adminRecoveryService");
 const storeDatabase = require("../services/storeDatabase");
+const logDiagnostic = require("../utils/diagnosticLog");
 
 /* =====================================================
    🔐 HELPERS
@@ -439,7 +440,9 @@ exports.loginUser = async (req, res) => {
       );
     } catch (err) {
       controlDatabaseUnavailable = true;
-      console.warn("Admin login lookup failed:", err.code || "database error");
+      logDiagnostic("auth_admin_lookup_failed", req, err, {
+        controlPostgres: dbStatus(),
+      });
     }
 
     if (adminResult?.rowCount) {
@@ -502,7 +505,9 @@ exports.loginUser = async (req, res) => {
         manager = result.rows[0] || null;
       } catch (err) {
         controlDatabaseUnavailable = true;
-        console.warn("Manager account lookup failed:", err.code || "database error");
+        logDiagnostic("auth_manager_lookup_failed", req, err, {
+          controlPostgres: dbStatus(),
+        });
       }
     }
 
@@ -577,7 +582,9 @@ exports.loginUser = async (req, res) => {
           token: generateToken(userWithStore),
         });
       } catch (error) {
-        console.error("Manager PostgreSQL authentication failed:", error.code || "database error");
+        logDiagnostic("auth_manager_store_database_failed", req, error, {
+          controlPostgres: dbStatus(),
+        });
         return res.status(error.statusCode || 503).json({
           message: error.code === "STORE_DATABASE_NOT_CONFIGURED"
             ? "Your administrator must finish store database setup before managers can sign in."
@@ -659,7 +666,9 @@ exports.getStoreSetupStatus = async (req, res) => {
     }
     return res.json({ configured });
   } catch (error) {
-    console.error("Store setup status check failed:", error.code || "database error");
+    logDiagnostic("store_setup_status_check_failed", req, error, {
+      controlPostgres: dbStatus(),
+    });
     return res.status(503).json({
       message: "The configured store database could not be reached. Retry or update its connection settings.",
     });

@@ -12,6 +12,7 @@ const rateLimit = require("express-rate-limit");
 
 const { connectDB, closeDB, dbStatus } = require("./config/db");
 const createCorsOptions = require("./config/cors");
+const requestId = require("./middleware/requestId");
 const { closeStorePools } = require("./services/storeDatabase");
 const syncOfflineSales = require("./sync/syncSales");
 const syncCustomers = require("./sync/syncCustomers");
@@ -51,13 +52,17 @@ const app = express();
 /* =====================================================
    MIDDLEWARE
 ===================================================== */
+app.use(requestId);
 app.use(cors(createCorsOptions({ isElectron })));
 
 app.use(helmet());
 
-app.use(
-  morgan(process.env.NODE_ENV === "production" ? "combined" : "dev")
-);
+morgan.token("request-id", (req) => req.requestId || "-");
+app.use(morgan(
+  process.env.NODE_ENV === "production"
+    ? ':request-id :remote-addr - :remote-user [:date[clf]] ":method :url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"'
+    : ":request-id :method :url :status :response-time ms - :res[content-length]"
+));
 
 if (!isElectron) {
   app.use(

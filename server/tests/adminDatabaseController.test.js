@@ -183,6 +183,7 @@ test("admin database verification logs a safe diagnostic without connection deta
 
   try {
     const response = await invoke(controller.saveAdminDatabaseConfig, {
+      requestId: "test-request-id",
       user: { id: "admin-1", role: "admin" },
       body: { connectionString },
     });
@@ -192,6 +193,7 @@ test("admin database verification logs a safe diagnostic without connection deta
     assert.deepEqual(diagnostic, [
       "Admin database verification failed",
       {
+        requestId: "test-request-id",
         stage: "connection",
         code: "28P01",
         message: "connection failed for [redacted]",
@@ -202,6 +204,50 @@ test("admin database verification logs a safe diagnostic without connection deta
     database.query = originalQuery;
     storeDatabase.createVerifiedPool = originalCreatePool;
     console.error = originalConsoleError;
+    delete require.cache[controllerPath];
+  }
+});
+
+test("stored database profile decryption failures log a safe diagnostic", async () => {
+  const originalConsoleWarn = console.warn;
+  const originalKey = process.env.SMARTSTOCK_SECRET_ENCRYPTION_KEY;
+  const oldKey = crypto.randomBytes(32).toString("base64");
+  const connectionString = "postgresql://tenant-user:tenant-password@db.example.test:5432/tenantdb";
+  process.env.SMARTSTOCK_SECRET_ENCRYPTION_KEY = oldKey;
+  const encrypted = encryptSecret(JSON.stringify({ connectionString }));
+  process.env.SMARTSTOCK_SECRET_ENCRYPTION_KEY = crypto.randomBytes(32).toString("base64");
+  database.query = async (sql) => ({
+    rows: sql.includes("FROM smartstock_admin_database_configs")
+      ? [{
+          ciphertext: encrypted.ciphertext,
+          iv: encrypted.iv,
+          auth_tag: encrypted.authTag,
+        }]
+      : [],
+  });
+  let diagnostic;
+  console.warn = (...args) => {
+    diagnostic = args;
+  };
+  const controller = loadController();
+
+  try {
+    const response = await invoke(controller.saveAdminDatabaseConfig, {
+      requestId: "test-request-id",
+      user: { id: "admin-1", role: "admin" },
+      body: { connectionString },
+    });
+
+    assert.equal(response.statusCode, 503);
+    assert.equal(diagnostic[0], "Production diagnostic");
+    assert.equal(diagnostic[1].requestId, "test-request-id");
+    assert.equal(diagnostic[1].event, "admin_database_config_decryption_failed");
+    assert.doesNotMatch(JSON.stringify(diagnostic), /tenant-password|db\.example\.test|tenantdb/i);
+  } finally {
+    database.query = originalQuery;
+    console.warn = originalConsoleWarn;
+    if (originalKey === undefined) delete process.env.SMARTSTOCK_SECRET_ENCRYPTION_KEY;
+    else process.env.SMARTSTOCK_SECRET_ENCRYPTION_KEY = originalKey;
     delete require.cache[controllerPath];
   }
 });

@@ -77,14 +77,29 @@ test("offline login still rejects an incorrect password", async () => {
 
 test("admin login is unavailable without PostgreSQL when no local employee exists", async () => {
   const res = createResponse();
+  const diagnostics = [];
+  const originalConsoleWarn = console.warn;
+  console.warn = (...args) => diagnostics.push(args);
 
-  await loginUser(
-    { body: { email: "admin-only@example.com", password: "correct-password" } },
-    res
-  );
+  try {
+    await loginUser(
+      {
+        requestId: "test-request-id",
+        body: { email: "admin-only@example.com", password: "correct-password" },
+      },
+      res
+    );
+  } finally {
+    console.warn = originalConsoleWarn;
+  }
 
   assert.equal(res.statusCode, 503);
   assert.match(res.body.message, /PostgreSQL authentication is unavailable/i);
+  assert.equal(diagnostics[0][0], "Production diagnostic");
+  assert.equal(diagnostics[0][1].requestId, "test-request-id");
+  assert.equal(diagnostics[0][1].event, "auth_admin_lookup_failed");
+  assert.equal(diagnostics[0][1].controlPostgres.connected, false);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /admin-only@example\.com|correct-password/);
 });
 
 test("manager credentials cached in SQLite cannot authenticate without the admin PostgreSQL", async () => {

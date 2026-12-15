@@ -5,6 +5,7 @@ const database = require("../config/db");
 const storeDatabase = require("../services/storeDatabase");
 const { encryptSecret, decryptSecret } = require("../utils/secretVault");
 const { parsePostgresCaCertificate } = require("../utils/postgresCa");
+const logDiagnostic = require("../utils/diagnosticLog");
 
 const { CURRENT_STORE_SCHEMA_VERSION } = storeDatabase;
 const CONTROL_STORE_DATA_TABLES = [
@@ -192,7 +193,8 @@ const saveAdminDatabaseConfig = asyncHandler(async (req, res) => {
         iv: existingConfig.iv,
         authTag: existingConfig.auth_tag,
       }));
-    } catch {
+    } catch (error) {
+      logDiagnostic("admin_database_config_decryption_failed", req, error);
       return res.status(503).json({
         message: "The stored administrator database configuration is unavailable.",
       });
@@ -249,6 +251,7 @@ const saveAdminDatabaseConfig = asyncHandler(async (req, res) => {
       return res.status(error.statusCode).json({ message: error.message });
     }
     console.error("Admin database verification failed", {
+      requestId: req.requestId || "unavailable",
       stage: verificationStage,
       code: typeof error?.code === "string" ? error.code : "unknown",
       message: redactDatabaseConnectionDetails(
