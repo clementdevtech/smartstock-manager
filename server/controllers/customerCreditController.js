@@ -633,7 +633,7 @@ const listCustomerCreditEvents = asyncHandler(async (req, res) => {
      JOIN customer_credit_accounts a
        ON a.id = e.accountId AND a.adminId = e.adminId AND a.storeId = e.storeId
      WHERE e.adminId = ? AND e.storeId = ?
-     ORDER BY e.createdAt DESC
+     ORDER BY e.createdAt DESC, e.rowid DESC
      LIMIT 200`,
     [tenant.adminId, tenant.storeId]
   );
