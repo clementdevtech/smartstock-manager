@@ -42,7 +42,7 @@ sqlite.all = (sql, params = []) => {
   throw new Error("Unexpected financial summary query");
 };
 
-const { financialSummary } = require("../controllers/reportController");
+const { financialSummary, balanceSheet } = require("../controllers/reportController");
 
 function invoke(handler, req) {
   return new Promise((resolve, reject) => {
@@ -73,6 +73,16 @@ test("financial summary computes cash flow for the selected store", async () => 
   assert.equal(result.body.byCurrency[0].netProfit, 160);
   assert.equal(result.body.byCurrency[0].cashFlow, 180);
   assert.equal(result.body.byCurrency[0].receivables, 75);
+});
+
+test("legacy balance sheet endpoint does not return profit figures as a balance sheet", async () => {
+  const result = await invoke(balanceSheet, {
+    user: { adminId: "admin-1", storeId: "store-1" },
+    query: { from: "2025-01-01", to: "2025-01-31" },
+  });
+
+  assert.equal(result.statusCode, 501);
+  assert.match(result.body.message, /verified accounting balances and a posted ledger/);
 });
 
 test.after(() => {

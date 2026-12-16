@@ -4,10 +4,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
 
 const appData = fs.mkdtempSync(path.join(os.tmpdir(), "smartstock-offline-login-"));
 process.env.SMARTSTOCK_APP_DATA = appData;
 process.env.JWT_SECRET = "offline-login-test-secret";
+process.env.ELECTRON_RUN = "true";
 delete process.env.DATABASE_URL;
 delete process.env.SMARTSTOCK_DATABASE_URL;
 
@@ -61,6 +63,8 @@ test("local user can log in when PostgreSQL is unavailable", async () => {
   assert.equal(res.body.user.email, "cashier@example.com");
   assert.equal(res.body.role, "user");
   assert.ok(res.body.token);
+  const claims = jwt.verify(res.body.token, process.env.JWT_SECRET);
+  assert.equal(claims.exp - claims.iat, 24 * 60 * 60);
 });
 
 test("offline login still rejects an incorrect password", async () => {

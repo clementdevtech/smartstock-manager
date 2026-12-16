@@ -138,6 +138,10 @@ function createPaymentService({
       ADD COLUMN IF NOT EXISTS provider_transaction_id TEXT
     `);
     await queryFn(`
+      ALTER TABLE smartstock_payment_intents
+      ADD COLUMN IF NOT EXISTS payment_code TEXT
+    `);
+    await queryFn(`
       CREATE UNIQUE INDEX IF NOT EXISTS smartstock_payment_intents_callback_token_uq
       ON smartstock_payment_intents (callback_token_hash)
       WHERE callback_token_hash IS NOT NULL
@@ -151,6 +155,11 @@ function createPaymentService({
       CREATE UNIQUE INDEX IF NOT EXISTS smartstock_payment_intents_pending_sale_uq
       ON smartstock_payment_intents (admin_id, store_id, sale_id)
       WHERE status = 'pending'
+    `);
+    await queryFn(`
+      CREATE UNIQUE INDEX IF NOT EXISTS smartstock_payment_intents_payment_code_uq
+      ON smartstock_payment_intents (admin_id, store_id, payment_code)
+      WHERE payment_code IS NOT NULL
     `);
   }
 
@@ -228,7 +237,7 @@ function createPaymentService({
 
   async function findPendingSaleIntent(saleId, tenant) {
     const result = await queryFn(
-      `SELECT id, sale_id, provider, provider_reference, checkout_url,
+      `SELECT id, sale_id, provider, provider_reference, payment_code, checkout_url,
               expected_amount, currency, status, metadata
        FROM smartstock_payment_intents
        WHERE sale_id = $1 AND admin_id = $2 AND store_id = $3
@@ -247,6 +256,7 @@ function createPaymentService({
     environment,
     createdBy,
     reference,
+    paymentCode,
     callbackToken,
   }) {
     const encryptedToken = callbackToken ? encryptSecretFn(callbackToken) : null;
@@ -254,12 +264,12 @@ function createPaymentService({
       await queryFn(
         `INSERT INTO smartstock_payment_intents (
            id, sale_id, admin_id, store_id, provider, provider_reference,
-           expected_amount, expected_amount_minor, currency, environment,
+           payment_code, expected_amount, expected_amount_minor, currency, environment,
            status, metadata, callback_token_hash, callback_token_ciphertext,
            callback_token_iv, callback_token_auth_tag, created_by
          ) VALUES (
-           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-           'pending', '{}'::jsonb, $11, $12, $13, $14, $15
+           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+           'pending', '{}'::jsonb, $12, $13, $14, $15, $16
          )`,
         [
           id,
@@ -268,6 +278,7 @@ function createPaymentService({
           tenant.storeId,
           provider,
           reference || null,
+          paymentCode || null,
           sale.expectedAmount,
           sale.expectedAmountMinor,
           sale.currency,
@@ -281,6 +292,11 @@ function createPaymentService({
       );
     } catch (error) {
       if (error && error.code === "23505") {
+        if (error.constraint === "smartstock_payment_intents_payment_code_uq") {
+          throw Object.assign(new Error("Generated M-Pesa payment code already exists"), {
+            code: "PAYMENT_CODE_COLLISION",
+          });
+        }
         throw httpError("An active payment intent already exists for this sale", 409);
       }
       throw error;
@@ -344,6 +360,7 @@ function createPaymentService({
           saleId: activeIntent.sale_id,
           provider,
           providerReference: activeIntent.provider_reference,
+          paymentCode: activeIntent.payment_code || null,
           checkoutUrl: activeIntent.checkout_url,
           status: activeIntent.status,
           amount: Number(activeIntent.expected_amount),
@@ -359,16 +376,31 @@ function createPaymentService({
     const callbackToken =
       provider === "mpesa" ? randomBytes(32).toString("base64url") : null;
     const externalReference = provider === "pesapal" ? id : null;
-    await insertIntent({
-      id,
-      sale,
-      tenant,
-      provider,
-      environment,
-      createdBy: user.id,
-      reference: externalReference,
-      callbackToken,
-    });
+    let paymentCode = null;
+    let intentInserted = false;
+    for (let attempt = 0; attempt < (provider === "mpesa" ? 3 : 1); attempt += 1) {
+      if (provider === "mpesa") {
+        paymentCode = `SS${randomBytes(5).toString("hex").toUpperCase()}`;
+      }
+      try {
+        await insertIntent({
+          id,
+          sale,
+          tenant,
+          provider,
+          environment,
+          createdBy: user.id,
+          reference: externalReference,
+          paymentCode,
+          callbackToken,
+        });
+        intentInserted = true;
+        break;
+      } catch (error) {
+        if (error.code !== "PAYMENT_CODE_COLLISION" || attempt === 2) throw error;
+      }
+    }
+    if (!intentInserted) throw httpError("Could not generate a unique M-Pesa payment code", 503);
 
     let adapterResult;
     try {
@@ -378,7 +410,7 @@ function createPaymentService({
           config,
           phoneNumber: details.phoneNumber,
           amount: sale.expectedAmount,
-          accountReference: sale.receipt_no || sale.sale_id,
+          accountReference: paymentCode,
           transactionDescription: details.transactionDescription || "Sale payment",
           callbackUrl: callbackUrlWithToken(credentials.callbackUrl, callbackToken),
           fetchImpl,
@@ -431,6 +463,7 @@ function createPaymentService({
       saleId: sale.sale_id,
       provider,
       providerReference: adapterResult.providerReference,
+      paymentCode,
       checkoutUrl: adapterResult.checkoutUrl,
       status: "pending",
       amount: sale.expectedAmount,
@@ -482,6 +515,8 @@ function createPaymentService({
     providerReference,
     providerTransactionId,
     confirmedBy,
+    manualResolution,
+    allowFailed = false,
   }) {
     const tenant = {
       adminId: String(intent.admin_id),
@@ -522,9 +557,12 @@ function createPaymentService({
        SET status = 'paid',
            provider_transaction_id = COALESCE($8, provider_transaction_id),
            confirmed_by = COALESCE($6, confirmed_by),
+           metadata = CASE WHEN $9::jsonb IS NULL THEN metadata
+                           ELSE COALESCE(metadata, '{}'::jsonb) || $9::jsonb END,
            paid_at = NOW(), updated_at = NOW()
        WHERE id = $1 AND sale_id = $2 AND admin_id = $3 AND store_id = $4
-         AND provider = $5 AND provider_reference = $7 AND status = 'pending'
+         AND provider = $5 AND provider_reference IS NOT DISTINCT FROM $7
+         AND ${allowFailed ? "status IN ('pending', 'failed')" : "status = 'pending'"}
        RETURNING id`,
       [
         intent.id,
@@ -535,6 +573,7 @@ function createPaymentService({
         confirmedBy ? String(confirmedBy) : null,
         providerReference,
         providerTransactionId || null,
+        manualResolution ? JSON.stringify({ manualResolution }) : null,
       ],
     );
     return Boolean(intentUpdate.rows && intentUpdate.rows.length);
@@ -544,7 +583,7 @@ function createPaymentService({
     const tenant = tenantFromUser(user);
     await ensureTables();
     const result = await queryFn(
-      `SELECT id AS intent_id, sale_id, provider, provider_reference,
+      `SELECT id AS intent_id, sale_id, provider, provider_reference, payment_code,
               provider_transaction_id,
               checkout_url, expected_amount, currency, status AS intent_status,
               metadata, created_at, updated_at
@@ -570,6 +609,7 @@ function createPaymentService({
       saleId: intent.sale_id,
       provider: intent.provider,
       providerReference: intent.provider_reference,
+      paymentCode: intent.payment_code || null,
       providerTransactionId: intent.provider_transaction_id || null,
       checkoutUrl: intent.checkout_url,
       status: intent.intent_status,
@@ -595,13 +635,16 @@ function createPaymentService({
       ? Math.min(Math.max(requestedLimit, 1), 200)
       : 200;
     const result = await queryFn(
-      `SELECT id AS intent_id, sale_id, provider, provider_reference,
+      `SELECT id AS intent_id, sale_id, provider, provider_reference, payment_code,
               provider_transaction_id,
               checkout_url, expected_amount AS amount,
               status, created_at, updated_at
        FROM smartstock_payment_intents
        WHERE admin_id = $1 AND store_id = $2
-         AND status IN ('pending', 'processing')
+         AND (
+           status IN ('pending', 'processing')
+           OR (provider = 'mpesa' AND status = 'failed')
+         )
        ORDER BY created_at DESC
        LIMIT $3`,
       [tenant.adminId, tenant.storeId, safeLimit],
@@ -609,7 +652,7 @@ function createPaymentService({
     const intents = result.rows || [];
     if (!intents.length) return [];
     const salesResult = await queryTenant(tenant.adminId, tenant.storeId,
-      `SELECT sale_id, total, amount_paid, currency, customer_name
+      `SELECT sale_id, total, amount_paid, currency, customer_name, payment_status
        FROM smartstock_sales
        WHERE sale_id = ANY($1) AND admin_id = $2 AND store_id = $3
          AND COALESCE(voided, FALSE) = FALSE`,
@@ -618,12 +661,13 @@ function createPaymentService({
     const salesById = new Map((salesResult.rows || []).map((sale) => [sale.sale_id, sale]));
     return intents.flatMap((intent) => {
       const sale = salesById.get(intent.sale_id);
-      if (!sale) return [];
+      if (!sale || sale.payment_status !== "pending") return [];
       return [{
         intentId: intent.intent_id,
         saleId: intent.sale_id,
         provider: intent.provider,
         providerReference: intent.provider_reference,
+        paymentCode: intent.payment_code || null,
         providerTransactionId: intent.provider_transaction_id || null,
         checkoutUrl: intent.checkout_url,
         status: intent.status,
@@ -830,6 +874,75 @@ function createPaymentService({
     return getPaymentStatus({ user, intentId });
   }
 
+  async function resolveManualMpesa({ user, intentId, receiptCode, amount, paymentSource }) {
+    const tenant = tenantFromUser(user);
+    await ensureTables();
+    const intent = await findIntent(intentId, "mpesa", tenant);
+    if (!intent) throw httpError("M-Pesa payment intent not found for this store", 404);
+    if (!["pending", "failed"].includes(intent.status)) {
+      throw httpError("M-Pesa payment intent is no longer unresolved", 409);
+    }
+
+    const normalizedCode = typeof receiptCode === "string"
+      ? receiptCode.trim().toUpperCase()
+      : "";
+    const normalizedSource = typeof paymentSource === "string"
+      ? paymentSource.trim()
+      : "";
+    if (!/^[A-Z0-9]{6,32}$/.test(normalizedCode)) {
+      throw httpError("Enter a valid M-Pesa transaction receipt code", 400);
+    }
+    if (!normalizedSource || normalizedSource.length > 160) {
+      throw httpError("Enter the Paybill or Till used for this payment", 400);
+    }
+    if (roundedMoney(amount, intent.currency) !== roundedMoney(intent.expected_amount, intent.currency)) {
+      throw httpError("Payment amount does not match the outstanding sale balance", 409);
+    }
+
+    const otherPendingIntent = await queryFn(
+      `SELECT id
+       FROM smartstock_payment_intents
+       WHERE sale_id = $1 AND admin_id = $2 AND store_id = $3
+         AND status = 'pending' AND id <> $4
+       LIMIT 1`,
+      [intent.sale_id, tenant.adminId, tenant.storeId, intent.id],
+    );
+    if (otherPendingIntent.rows?.length) {
+      throw httpError("Resolve the active payment attempt for this sale instead", 409);
+    }
+
+    const duplicateReceipt = await queryFn(
+      `SELECT id
+       FROM smartstock_payment_intents
+       WHERE provider = 'mpesa' AND UPPER(provider_transaction_id) = $1
+         AND admin_id = $2 AND store_id = $3 AND id <> $4
+       LIMIT 1`,
+      [normalizedCode, tenant.adminId, tenant.storeId, intent.id],
+    );
+    if (duplicateReceipt.rows?.length) {
+      throw httpError("This M-Pesa receipt code has already been recorded", 409);
+    }
+
+    const manualResolution = {
+      method: "manual_mpesa_reconciliation",
+      source: normalizedSource,
+      receiptCode: normalizedCode,
+      recordedBy: String(user.id),
+      recordedAt: new Date().toISOString(),
+    };
+    const settled = await settleIntent({
+      intent,
+      provider: "mpesa",
+      providerReference: intent.provider_reference,
+      providerTransactionId: normalizedCode,
+      confirmedBy: user.id,
+      manualResolution,
+      allowFailed: true,
+    });
+    if (!settled) throw httpError("Sale could not be resolved; refresh its payment status", 409);
+    return getPaymentStatus({ user, intentId });
+  }
+
   return {
     ensureTables,
     createCheckout,
@@ -840,6 +953,7 @@ function createPaymentService({
     handlePaystackWebhook,
     handleMpesaCallback,
     confirmManualTerminal,
+    resolveManualMpesa,
   };
 }
 

@@ -1,5 +1,18 @@
 import { createContext, useCallback, useEffect, useState } from "react";
-import { api, API_MODE_KEY, OFFLINE_TOKEN_KEY } from "../utils/api";
+import {
+  api,
+  API_MODE_KEY,
+  clearAuthTokens,
+  getAuthToken,
+  OFFLINE_SCANNER_ONLY_KEY,
+  OFFLINE_TOKEN_KEY,
+  saveAuthToken,
+} from "../utils/api";
+import {
+  clearOfflineScannerGrant,
+  loadOfflineScannerGrant,
+  saveOfflineScannerGrant,
+} from "../services/scanner/offlineScannerSession";
 
 export const AuthContext = createContext(null);
 
@@ -18,22 +31,44 @@ export const AuthProvider = ({ children }) => {
   });
 
   const [loading, setLoading] = useState(true);
-
-  /**
-   * 🔐 Get token from either storage
-   */
-  const getToken = () =>
-    localStorage.getItem("token") || sessionStorage.getItem("token");
+  const [offlineScannerOnly, setOfflineScannerOnly] = useState(false);
+  const [offlineGrantAvailable, setOfflineGrantAvailable] = useState(false);
 
   /**
    * 🔁 Restore authentication on app load
    */
   useEffect(() => {
     const restoreAuth = async () => {
-      const token = getToken();
+      try {
+        const grant = await loadOfflineScannerGrant();
+        setOfflineGrantAvailable(Boolean(grant));
+        if (localStorage.getItem(OFFLINE_SCANNER_ONLY_KEY) === "true" && grant) {
+          setUser(grant.user);
+          setOfflineScannerOnly(true);
+          localStorage.removeItem("user");
+          setLoading(false);
+          return;
+        }
+        localStorage.removeItem(OFFLINE_SCANNER_ONLY_KEY);
+      } catch (grantError) {
+        console.error("Offline scanner grant could not be restored:", grantError);
+        localStorage.removeItem(OFFLINE_SCANNER_ONLY_KEY);
+      }
+
+      let token;
+      try {
+        token = await getAuthToken();
+      } catch (tokenError) {
+        console.error("Stored authentication credentials could not be read:", tokenError);
+        localStorage.removeItem("user");
+        setUser(null);
+        setLoading(false);
+        return;
+      }
 
       if (!token) {
         setUser(null);
+        localStorage.removeItem("user");
         setLoading(false);
         return;
       }
@@ -54,14 +89,21 @@ export const AuthProvider = ({ children }) => {
       } catch (err) {
         console.error("Auth restore failed:", err);
 
-        localStorage.removeItem("token");
         localStorage.removeItem("user");
         localStorage.removeItem("storeId");
-        sessionStorage.removeItem("token");
         localStorage.removeItem(OFFLINE_TOKEN_KEY);
         localStorage.removeItem(API_MODE_KEY);
 
+        if (err.status === 401 || err.status === 403) {
+          await clearAuthTokens();
+        }
         setUser(null);
+        try {
+          setOfflineGrantAvailable(Boolean(await loadOfflineScannerGrant()));
+        } catch (grantError) {
+          console.error("Offline scanner grant could not be read:", grantError);
+          setOfflineGrantAvailable(false);
+        }
       } finally {
         setLoading(false);
       }
@@ -73,8 +115,11 @@ export const AuthProvider = ({ children }) => {
   /**
    * ✅ Login handler
    */
-  const loginUser = (userData) => {
+  const loginUser = (userData, { offlineGrantAvailable: grantAvailable = false } = {}) => {
     setUser(userData);
+    setOfflineScannerOnly(false);
+    setOfflineGrantAvailable(grantAvailable);
+    localStorage.removeItem(OFFLINE_SCANNER_ONLY_KEY);
 
     localStorage.setItem("user", JSON.stringify(userData));
 
@@ -86,26 +131,47 @@ export const AuthProvider = ({ children }) => {
 
   const switchStore = useCallback(async (storeId) => {
     const result = await api("/api/auth/select-store", "POST", { storeId });
-    const tokenStorage = localStorage.getItem("token") ? localStorage : sessionStorage;
-    tokenStorage.setItem("token", result.token);
+    await saveAuthToken(result.token, !sessionStorage.getItem("token"));
+    const grantAvailable = await saveOfflineScannerGrant(result.user);
     localStorage.setItem("user", JSON.stringify(result.user));
     localStorage.setItem("storeId", result.user.storeId);
     setUser(result.user);
+    setOfflineGrantAvailable(grantAvailable);
     return result.user;
+  }, []);
+
+  const enterOfflineScanner = useCallback(async () => {
+    const grant = await loadOfflineScannerGrant();
+    if (!grant) {
+      setOfflineGrantAvailable(false);
+      throw new Error("The offline scanner grant is missing or has expired. Connect and sign in again.");
+    }
+    localStorage.setItem(OFFLINE_SCANNER_ONLY_KEY, "true");
+    localStorage.removeItem("user");
+    setUser(grant.user);
+    localStorage.setItem("storeId", grant.user.storeId);
+    setOfflineScannerOnly(true);
+    setOfflineGrantAvailable(true);
   }, []);
 
   /**
    * 🚪 Logout handler
    */
   const logoutUser = () => {
-    localStorage.removeItem("token");
     localStorage.removeItem("user");
     localStorage.removeItem("storeId");
-    sessionStorage.removeItem("token");
-    localStorage.removeItem(OFFLINE_TOKEN_KEY);
     localStorage.removeItem(API_MODE_KEY);
+    localStorage.removeItem(OFFLINE_SCANNER_ONLY_KEY);
 
+    void clearAuthTokens().catch((error) => {
+      console.error("Stored authentication credentials could not be cleared:", error);
+    });
+    void clearOfflineScannerGrant().catch((error) => {
+      console.error("Offline scanner grant could not be cleared:", error);
+    });
     setUser(null);
+    setOfflineScannerOnly(false);
+    setOfflineGrantAvailable(false);
   };
 
   return (
@@ -113,9 +179,12 @@ export const AuthProvider = ({ children }) => {
       value={{
         user,
         loading,
+        offlineScannerOnly,
+        offlineGrantAvailable,
         isAuthenticated: !!user,
         loginUser,
         switchStore,
+        enterOfflineScanner,
         logoutUser,
       }}
     >

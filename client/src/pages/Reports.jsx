@@ -33,8 +33,14 @@ export default function Reports() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <h1 className="text-2xl font-semibold">Financial reports</h1>
         <div className="flex flex-wrap gap-3">
-          <label className="text-sm">From<input className="ml-2 rounded border p-2 dark:bg-gray-800" type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
-          <label className="text-sm">To<input className="ml-2 rounded border p-2 dark:bg-gray-800" type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Start Date</span>
+            <input className="block rounded border p-2 dark:bg-gray-800" type="date" value={from} onChange={(event) => setFrom(event.target.value)} />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>End Date</span>
+            <input className="block rounded border p-2 dark:bg-gray-800" type="date" value={to} onChange={(event) => setTo(event.target.value)} />
+          </label>
         </div>
       </div>
 
@@ -48,12 +54,12 @@ export default function Reports() {
               <div><dt className="text-sm text-gray-500">Tax collected</dt><dd className="font-medium">{amount(row.currency, row.taxCollected)}</dd></div>
               <div><dt className="text-sm text-gray-500">Gross profit</dt><dd className="font-medium">{amount(row.currency, row.grossProfit)}</dd></div>
               <div><dt className="text-sm text-gray-500">Paid operating expenses</dt><dd className="font-medium">{amount(row.currency, row.expenses)}</dd></div>
-              <div><dt className="text-sm text-gray-500">Net profit</dt><dd className={`font-semibold ${row.netProfit < 0 ? "text-red-600" : "text-green-700"}`}>{amount(row.currency, row.netProfit)}</dd></div>
+              <div><dt className="text-sm text-gray-500">Operating profit indicator</dt><dd className={`font-semibold ${row.netProfit < 0 ? "text-red-600" : "text-green-700"}`}>{amount(row.currency, row.netProfit)}</dd></div>
               <div><dt className="text-sm text-gray-500">Customer balances due</dt><dd className="font-medium">{amount(row.currency, row.receivables)}</dd></div>
               <div><dt className="text-sm text-gray-500">Cash collected in period</dt><dd className="font-medium">{amount(row.currency, row.collected)}</dd></div>
               <div><dt className="text-sm text-gray-500">Supplier payments (cash flow)</dt><dd className="font-medium">{amount(row.currency, row.supplierPayments)}</dd></div>
             </dl>
-            <p className="text-xs text-gray-500">{row.transactions} sales. Supplier payments are shown as cash flow and are not subtracted again from profit; cost of goods is recognized from each sale’s cost snapshot.</p>
+            <p className="text-xs text-gray-500">{row.transactions} sales. This is not a verified P&amp;L: returns, non-sales income, account reconciliations, and complete expense recognition are not represented. Supplier payments are shown as cash movement and are not subtracted again; cost of goods uses each sale’s stored cost snapshot.</p>
           </section>
         ))}
       </>}

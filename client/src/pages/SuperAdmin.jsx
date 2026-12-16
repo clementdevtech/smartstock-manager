@@ -636,14 +636,16 @@ export default function SuperAdmin() {
                     Collections by method
                   </h3>
                   {platformCurrencies.length > 1 && (
-                    <select
-                      value={chartCurrency}
-                      onChange={(event) => setAnalyticsCurrency(event.target.value)}
-                      aria-label="Select chart currency"
-                      className="max-w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
-                    >
-                      {platformCurrencies.map((currency) => <option key={currency} value={currency}>{currency}</option>)}
-                    </select>
+                    <label className="block space-y-1 text-xs font-medium">
+                      <span>Chart Currency</span>
+                      <select
+                        value={chartCurrency}
+                        onChange={(event) => setAnalyticsCurrency(event.target.value)}
+                        className="max-w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      >
+                        {platformCurrencies.map((currency) => <option key={currency} value={currency}>{currency}</option>)}
+                      </select>
+                    </label>
                   )}
                 </div>
                 {paymentMethodData.length === 0 ? (

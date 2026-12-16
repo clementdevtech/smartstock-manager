@@ -14,6 +14,9 @@ export const getUsers = async () => {
   return await api("/api/admin/users", "GET");
 };
 
+export const getResourcePermissions = async () =>
+  api("/api/admin/resource-permissions", "GET");
+
 export const updateUserPermissions = async (userId, permissions) => {
   return await api(
     `/api/admin/users/${encodeURIComponent(userId)}/permissions`,

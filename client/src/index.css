@@ -337,9 +337,19 @@ animation:scan 2s infinite;
 }
 
 .thermal-receipt {
-  width: 280px;
+  box-sizing: border-box;
   font-family: monospace;
   font-size: 12px;
+}
+
+.thermal-receipt-58 {
+  width: 58mm;
+  max-width: 100%;
+}
+
+.thermal-receipt-80 {
+  width: 80mm;
+  max-width: 100%;
 }
 
 .thermal-receipt hr {
@@ -348,6 +358,11 @@ animation:scan 2s infinite;
 }
 
 @media print {
+
+  @page {
+    size: auto;
+    margin: 0;
+  }
 
   body * {
     visibility: hidden;
@@ -362,6 +377,14 @@ animation:scan 2s infinite;
     position: absolute;
     left: 0;
     top: 0;
+  }
+
+  .thermal-receipt-58 {
+    width: 58mm;
+  }
+
+  .thermal-receipt-80 {
+    width: 80mm;
   }
 
 }

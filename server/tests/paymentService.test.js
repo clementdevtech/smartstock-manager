@@ -132,6 +132,105 @@ test("checkout loads only the current tenant integration and persists a pending 
   ]);
 });
 
+test("M-Pesa checkout uses a unique 12-character account code and exposes provider status", async () => {
+  const statements = [];
+  let insertedPaymentCode;
+  const mpesaSale = { ...sale, payment_method: "mpesa" };
+  const queryFn = async (sql, params = []) => {
+    statements.push({ sql, params });
+    if (/^\s*(CREATE|ALTER)/i.test(sql)) return { rows: [] };
+    if (sql.includes("SELECT sale_id, receipt_no")) return { rows: [mpesaSale] };
+    if (sql.includes("FROM smartstock_payment_intents") && sql.includes("status = 'pending'")) {
+      return { rows: [] };
+    }
+    if (sql.includes("FROM smartstock_store_integrations")) {
+      return { rows: [{ ciphertext: "encrypted", iv: "iv", auth_tag: "tag" }] };
+    }
+    if (sql.includes("INSERT INTO smartstock_payment_intents")) {
+      insertedPaymentCode = params[6];
+      return { rows: [] };
+    }
+    if (sql.includes("UPDATE smartstock_payment_intents") && sql.includes("provider_reference = $2")) {
+      return { rows: [{ id: params[0] }] };
+    }
+    if (sql.includes("SELECT id AS intent_id") && sql.includes("payment_code")) {
+      return {
+        rows: [{
+          intent_id: "intent-mpesa-1",
+          sale_id: "sale-1",
+          provider: "mpesa",
+          provider_reference: "ws_CO_123",
+          payment_code: insertedPaymentCode,
+          expected_amount: "25.00",
+          currency: "KES",
+          intent_status: "pending",
+          metadata: {},
+        }],
+      };
+    }
+    if (sql.includes("SELECT payment_status AS sale_status")) {
+      return {
+        rows: [{
+          sale_status: "pending",
+          sale_total: "25.00",
+          sale_amount_paid: "0.00",
+          sale_currency: "KES",
+        }],
+      };
+    }
+    throw new Error(`Unexpected SQL in M-Pesa payment-code test: ${sql}`);
+  };
+  const adapterCalls = [];
+  const service = createPaymentService({
+    queryFn,
+    randomUUID: () => "intent-mpesa-1",
+    randomBytes: (length) => Buffer.alloc(length, 0x1f),
+    encryptSecretFn: (secret) => ({
+      ciphertext: secret,
+      iv: "iv",
+      authTag: "tag",
+    }),
+    decryptSecretFn: () => JSON.stringify({
+      consumerKey: "consumer-key",
+      consumerSecret: "consumer-secret",
+      shortcode: "123456",
+      passkey: "passkey",
+      callbackUrl: "https://shop.test/api/payments/callbacks/mpesa",
+    }),
+    adapters: {
+      ...paymentProviders,
+      createMpesaStkPush: async (options) => {
+        adapterCalls.push(options);
+        return {
+          providerReference: "ws_CO_123",
+          checkoutUrl: null,
+          status: "pending",
+          metadata: {},
+        };
+      },
+    },
+  });
+
+  const checkout = await service.createCheckout({
+    user: { id: "admin-1", adminId: "admin-1", storeId: "store-1" },
+    saleId: "sale-1",
+    provider: "mpesa",
+    details: { phoneNumber: "254712345678" },
+  });
+  assert.match(checkout.paymentCode, /^SS[A-F0-9]{10}$/);
+  assert.equal(checkout.paymentCode.length, 12);
+  assert.equal(insertedPaymentCode, checkout.paymentCode);
+  assert.equal(adapterCalls[0].accountReference, checkout.paymentCode);
+  assert.equal(adapterCalls[0].phoneNumber, "254712345678");
+  assert.ok(statements.some(({ sql }) => sql.includes("smartstock_payment_intents_payment_code_uq")));
+
+  const status = await service.getPaymentStatus({
+    user: { id: "admin-1", adminId: "admin-1", storeId: "store-1" },
+    intentId: checkout.intentId,
+  });
+  assert.equal(status.paymentCode, checkout.paymentCode);
+});
+
 test("checkout cannot use another tenant's provider integration", async () => {
   const service = createPaymentService({
     queryFn: makeBaseQuery({ integration: false }),
@@ -336,6 +435,7 @@ test("recent intent listing is tenant-scoped, capped, and returns only safe sale
           amount_paid: "0.00",
           currency: "KES ",
           customer_name: "Customer One",
+          payment_status: "pending",
         }],
       };
     }
@@ -352,6 +452,7 @@ test("recent intent listing is tenant-scoped, capped, and returns only safe sale
     saleId: "sale-9",
     provider: "terminal",
     providerReference: "POS-REF-9",
+    paymentCode: null,
     providerTransactionId: null,
     checkoutUrl: null,
     status: "pending",
@@ -366,6 +467,7 @@ test("recent intent listing is tenant-scoped, capped, and returns only safe sale
   const select = statements.find(({ sql }) => sql.includes("FROM smartstock_payment_intents"));
   assert.deepEqual(select.params, ["admin-1", "store-1", 200]);
   assert.match(select.sql, /status IN \('pending', 'processing'\)/);
+  assert.match(select.sql, /provider = 'mpesa' AND status = 'failed'/);
 });
 
 test("payment status joins control-plane intents to sales in the store database", async () => {
@@ -702,4 +804,125 @@ test("manual terminal payment requires reference, amount, and currency before se
     (error) => error.statusCode === 409,
   );
   assert.equal(queryFn.statements.some(({ sql }) => sql.includes("UPDATE smartstock_sales")), false);
+});
+
+test("manual M-Pesa reconciliation records an externally verified exact payment", async () => {
+  const statements = [];
+  const intent = {
+    id: "mpesa-1",
+    sale_id: "sale-1",
+    admin_id: "admin-1",
+    store_id: "store-1",
+    provider: "mpesa",
+    provider_reference: null,
+    expected_amount: "25.00",
+    expected_amount_minor: "2500",
+    currency: "KES",
+    status: "failed",
+  };
+  let anotherIntentPending = false;
+  let receiptAlreadyUsed = false;
+  const queryFn = async (sql, params = []) => {
+    statements.push({ sql, params });
+    if (/^\s*(CREATE|ALTER)\s/i.test(sql)) return { rows: [] };
+    if (sql.includes("SELECT *") && sql.includes("WHERE id = $1 AND provider = $2")) {
+      return { rows: [intent] };
+    }
+    if (sql.includes("UPPER(provider_transaction_id) = $1")) {
+      return { rows: receiptAlreadyUsed ? [{ id: "other-mpesa-intent" }] : [] };
+    }
+    if (sql.includes("id <> $4")) {
+      return { rows: anotherIntentPending ? [{ id: "another-pending-intent" }] : [] };
+    }
+    if (sql.includes("UPDATE smartstock_sales")) return { rows: [{ sale_id: "sale-1" }] };
+    if (sql.includes("UPDATE smartstock_payment_intents") && sql.includes("SET status = 'paid'")) {
+      return { rows: [{ id: "mpesa-1" }] };
+    }
+    if (sql.includes("id AS intent_id")) {
+      return {
+        rows: [{
+          intent_id: "mpesa-1",
+          sale_id: "sale-1",
+          provider: "mpesa",
+          provider_reference: null,
+          provider_transaction_id: "QXT123ABC",
+          expected_amount: "25.00",
+          currency: "KES",
+          intent_status: "paid",
+          metadata: {
+            manualResolution: {
+              method: "manual_mpesa_reconciliation",
+              source: "Till 12345",
+              receiptCode: "QXT123ABC",
+              recordedBy: "staff-1",
+            },
+          },
+        }],
+      };
+    }
+    throw new Error(`Unexpected SQL in manual M-Pesa reconciliation test: ${sql}`);
+  };
+  const service = createPaymentService({
+    queryFn,
+    tenantQueryFn: async () => ({
+      rows: [{
+        sale_status: "paid",
+        sale_total: "25.00",
+        sale_amount_paid: "25.00",
+        sale_currency: "KES",
+      }],
+    }),
+  });
+
+  const credentials = {
+    user: { id: "staff-1", adminId: "admin-1", storeId: "store-1" },
+    intentId: "mpesa-1",
+    receiptCode: "qxt123abc",
+    amount: 25,
+    paymentSource: "Till 12345",
+  };
+  await assert.rejects(
+    service.resolveManualMpesa({ ...credentials, amount: 24 }),
+    (error) => error.statusCode === 409,
+  );
+  assert.equal(statements.some(({ sql }) => sql.includes("UPDATE smartstock_sales")), false);
+
+  anotherIntentPending = true;
+  await assert.rejects(
+    service.resolveManualMpesa(credentials),
+    (error) => error.statusCode === 409,
+  );
+  anotherIntentPending = false;
+  receiptAlreadyUsed = true;
+  await assert.rejects(
+    service.resolveManualMpesa(credentials),
+    (error) => error.statusCode === 409,
+  );
+  receiptAlreadyUsed = false;
+
+  const result = await service.resolveManualMpesa({
+    ...credentials,
+  });
+
+  assert.equal(result.status, "paid");
+  assert.equal(result.providerTransactionId, "QXT123ABC");
+  const settlement = statements.find(({ sql }) =>
+    sql.includes("UPDATE smartstock_payment_intents") && sql.includes("SET status = 'paid'"),
+  );
+  assert.match(settlement.sql, /status IN \('pending', 'failed'\)/);
+  assert.match(settlement.sql, /provider_reference IS NOT DISTINCT FROM \$7/);
+  assert.equal(settlement.params[7], "QXT123ABC");
+  const resolution = JSON.parse(settlement.params[8]).manualResolution;
+  assert.deepEqual({
+    method: resolution.method,
+    source: resolution.source,
+    receiptCode: resolution.receiptCode,
+    recordedBy: resolution.recordedBy,
+  }, {
+    method: "manual_mpesa_reconciliation",
+    source: "Till 12345",
+    receiptCode: "QXT123ABC",
+    recordedBy: "staff-1",
+  });
+  assert.ok(Number.isFinite(Date.parse(resolution.recordedAt)));
 });

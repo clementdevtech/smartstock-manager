@@ -181,6 +181,15 @@ CREATE TABLE IF NOT EXISTS local_store_preferences (
   PRIMARY KEY (adminId, storeId)
 );
 
+CREATE TABLE IF NOT EXISTS local_receipt_settings (
+  adminId TEXT NOT NULL,
+  storeId TEXT NOT NULL,
+  settings TEXT NOT NULL DEFAULT '{}',
+  syncStatus TEXT NOT NULL DEFAULT 'synced',
+  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (adminId, storeId)
+);
+
 /* =========================
    USERS
 ========================= */
@@ -496,6 +505,7 @@ CREATE TABLE IF NOT EXISTS supplier_payments (
 CREATE TABLE IF NOT EXISTS customer_receipts (
   id TEXT PRIMARY KEY,
   saleId TEXT NOT NULL,
+  receiptNo TEXT,
   amount REAL NOT NULL,
   paymentMethod TEXT NOT NULL,
   reference TEXT,
@@ -503,8 +513,59 @@ CREATE TABLE IF NOT EXISTS customer_receipts (
   storeId TEXT NOT NULL,
   adminId TEXT NOT NULL,
   createdBy TEXT,
-  syncStatus TEXT NOT NULL DEFAULT 'pending'
+  receiptSnapshot TEXT,
+  syncStatus TEXT NOT NULL DEFAULT 'pending',
+  retryCount INTEGER NOT NULL DEFAULT 0,
+  syncedAt TEXT
 );
+
+CREATE TABLE IF NOT EXISTS customer_credit_accounts (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  idNumber TEXT NOT NULL,
+  balance REAL NOT NULL CHECK (balance >= 0),
+  items TEXT NOT NULL DEFAULT '[]',
+  dueDate TEXT NOT NULL,
+  lateIncidentCount INTEGER NOT NULL DEFAULT 0,
+  overdueEpisodeOpen INTEGER NOT NULL DEFAULT 0,
+  permanentRed INTEGER NOT NULL DEFAULT 0,
+  storeId TEXT NOT NULL,
+  adminId TEXT NOT NULL,
+  createdBy TEXT,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updatedAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  syncStatus TEXT NOT NULL DEFAULT 'pending',
+  retryCount INTEGER NOT NULL DEFAULT 0,
+  syncedAt TEXT,
+  UNIQUE (adminId, storeId, idNumber)
+);
+
+CREATE INDEX IF NOT EXISTS idx_customer_credit_accounts_due
+ON customer_credit_accounts (adminId, storeId, dueDate, balance);
+
+CREATE TABLE IF NOT EXISTS customer_credit_events (
+  id TEXT PRIMARY KEY,
+  accountId TEXT NOT NULL,
+  eventType TEXT NOT NULL,
+  amount REAL,
+  balanceBefore REAL,
+  balanceAfter REAL,
+  paymentMethod TEXT,
+  reference TEXT,
+  reason TEXT,
+  changes TEXT,
+  storeId TEXT NOT NULL,
+  adminId TEXT NOT NULL,
+  createdBy TEXT,
+  createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  syncStatus TEXT NOT NULL DEFAULT 'pending',
+  retryCount INTEGER NOT NULL DEFAULT 0,
+  syncedAt TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_customer_credit_events_tenant_date
+ON customer_credit_events (adminId, storeId, createdAt DESC);
 
 CREATE TABLE IF NOT EXISTS payment_intents (
   id TEXT PRIMARY KEY,
@@ -655,6 +716,7 @@ const migrations = {
     saleId: "TEXT",
     customerId: "TEXT",
     items: "TEXT NOT NULL DEFAULT '[]'",
+    receiptSnapshot: "TEXT",
     discountAmount: "REAL DEFAULT 0",
     taxRate: "REAL DEFAULT 0",
     costOfGoods: "REAL DEFAULT 0",
@@ -691,6 +753,15 @@ const migrations = {
     retryCount: "INTEGER NOT NULL DEFAULT 0",
     syncedAt: "TEXT",
   },
+  customer_receipts: {
+    receiptNo: "TEXT",
+    receiptSnapshot: "TEXT",
+    retryCount: "INTEGER NOT NULL DEFAULT 0",
+    syncedAt: "TEXT",
+  },
+  customer_credit_accounts: {
+    items: "TEXT NOT NULL DEFAULT '[]'",
+  },
 };
 
 for (const [table, columns] of Object.entries(migrations)) {
@@ -725,6 +796,7 @@ rawDb.exec(`
   WHERE saleId IS NULL OR items IS NULL OR items = '[]' OR updatedAt IS NULL
 `);
 rawDb.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_offline_sales_sale_id ON offline_sales(saleId)");
+rawDb.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_offline_sales_new_receipt_no ON offline_sales(adminId, storeId, receiptNo) WHERE LENGTH(receiptNo) > 20");
 rawDb.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_movement_id ON stock_movements(movementId) WHERE movementId IS NOT NULL");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_notifications_tenant_date ON notifications(adminId, storeId, createdAt)");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_local_users_tenant ON local_users(adminId, storeId)");
@@ -732,6 +804,7 @@ rawDb.exec("CREATE INDEX IF NOT EXISTS idx_expenses_tenant_date ON local_expense
 rawDb.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_period ON local_expenses(parentExpenseId, periodKey) WHERE parentExpenseId IS NOT NULL AND periodKey IS NOT NULL");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_supplier_payments_tenant_date ON supplier_payments(adminId, storeId, paidAt)");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_customer_receipts_sale ON customer_receipts(adminId, storeId, saleId)");
+rawDb.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_receipts_receipt_no ON customer_receipts(adminId, storeId, receiptNo) WHERE receiptNo IS NOT NULL");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_payment_intents_sale ON payment_intents(adminId, storeId, saleId)");
 rawDb.exec("CREATE INDEX IF NOT EXISTS idx_bank_rows_tenant_status ON bank_statement_rows(adminId, storeId, status)");
 

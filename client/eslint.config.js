@@ -7,7 +7,7 @@ const jsxRuntime = react.configs.flat["jsx-runtime"];
 
 export default [
   {
-    ignores: ["dist/**"],
+    ignores: ["dist/**", "public/scanner-assets/**"],
   },
   {
     ...js.configs.recommended,

@@ -11,6 +11,7 @@ test("business types cover every supported store workflow and normalize unknown 
     "retail",
     "pharmacy",
     "restaurant",
+    "hotel",
     "wholesale",
     "electronics",
     "hardware",

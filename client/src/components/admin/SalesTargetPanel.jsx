@@ -38,16 +38,19 @@ export default function SalesTargetPanel({ onTargetGenerated }) {
     <div className="bg-white rounded-xl shadow p-5">
       <h2 className="text-xl font-semibold mb-3">🎯 Sales Targets</h2>
 
-      <div className="flex items-center gap-3">
-        <select
-          value={period}
-          onChange={(e) => setPeriod(e.target.value)}
-          className="border rounded px-3 py-2"
-        >
-          <option value="daily">Daily</option>
-          <option value="weekly">Weekly</option>
-          <option value="monthly">Monthly</option>
-        </select>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="block space-y-1 text-sm font-medium">
+          <span>Target Period</span>
+          <select
+            value={period}
+            onChange={(e) => setPeriod(e.target.value)}
+            className="block border rounded px-3 py-2"
+          >
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+            <option value="monthly">Monthly</option>
+          </select>
+        </label>
 
         <button
           onClick={generateTarget}

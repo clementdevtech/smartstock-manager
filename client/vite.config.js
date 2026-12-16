@@ -7,8 +7,8 @@ export default defineConfig(({ mode, command }) => {
 
   const API_BASE = env.VITE_API_URL || "http://127.0.0.1:3333";
   const csp = command === "build"
-    ? "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http://127.0.0.1:3333; media-src 'self' data: blob: https: http://127.0.0.1:3333; font-src 'self' data: https:; connect-src 'self' https: http://127.0.0.1:3333; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
-    : "default-src 'self'; script-src 'self' http://localhost:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https: http:; font-src 'self' data: https:; connect-src 'self' https: http: ws://localhost:*; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'";
+    ? "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http://127.0.0.1:3333; media-src 'self' data: blob: https: http://127.0.0.1:3333; font-src 'self' data: https:; connect-src 'self' https: http://127.0.0.1:3333; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
+    : "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' http://localhost:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https: http:; font-src 'self' data: https:; connect-src 'self' https: http: ws://localhost:*; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'";
   const contentSecurityPolicy = {
     name: "smartstock-content-security-policy",
     transformIndexHtml(html) {

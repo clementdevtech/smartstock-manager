@@ -26,7 +26,93 @@ const parseSale = (sale) => ({
   totalAmount: Number(sale.total),
   totalProfit: Number(sale.grossProfit || 0),
   items: JSON.parse(sale.items || "[]"),
+  receiptSnapshot: sale.receiptSnapshot
+    ? JSON.parse(sale.receiptSnapshot)
+    : null,
 });
+
+const parseCustomerReceipt = (receipt) => ({
+  ...receipt,
+  receiptSnapshot: receipt.receiptSnapshot
+    ? JSON.parse(receipt.receiptSnapshot)
+    : null,
+});
+
+function getLocalReceiptSettings(adminId, storeId) {
+  const row = db.get(
+    `SELECT settings FROM local_receipt_settings
+     WHERE adminId = ? AND storeId = ?`,
+    [adminId, storeId],
+  );
+  if (!row?.settings) return null;
+  try {
+    return JSON.parse(row.settings);
+  } catch (error) {
+    throw new Error("The locally saved receipt settings are invalid", { cause: error });
+  }
+}
+
+function saveLocalReceiptSettings(adminId, storeId, settings) {
+  db.run(
+    `INSERT INTO local_receipt_settings (adminId, storeId, settings, syncStatus, updatedAt)
+     VALUES (?, ?, ?, 'synced', CURRENT_TIMESTAMP)
+     ON CONFLICT(adminId, storeId) DO UPDATE SET
+       settings = excluded.settings,
+       syncStatus = 'synced',
+       updatedAt = CURRENT_TIMESTAMP`,
+    [adminId, storeId, JSON.stringify(settings)],
+  );
+}
+
+async function getReceiptBusinessInfo(tenant, user) {
+  const cached = getLocalReceiptSettings(tenant.adminId, tenant.storeId);
+  try {
+    const { rows } = await query(
+      `SELECT name, address, phone, email, logo_url, registration_number,
+              tax_identification_number, tax_pin, receipt_footer, return_policy,
+              thank_you_message, receipt_width
+       FROM business_settings
+       WHERE admin_id = $1 AND store_id = $2
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [tenant.adminId, tenant.storeId],
+    );
+    if (rows[0]) {
+      const settings = {
+        name: rows[0].name || "",
+        address: rows[0].address || "",
+        phone: rows[0].phone || "",
+        email: rows[0].email || "",
+        logoUrl: rows[0].logo_url || "",
+        registrationNumber: rows[0].registration_number || "",
+        taxIdentificationNumber: rows[0].tax_identification_number || "",
+        taxPin: rows[0].tax_pin || "",
+        receiptFooter: rows[0].receipt_footer || "",
+        returnPolicy: rows[0].return_policy || "",
+        thankYouMessage: rows[0].thank_you_message || "",
+        receiptWidth: rows[0].receipt_width || "58mm",
+      };
+      saveLocalReceiptSettings(tenant.adminId, tenant.storeId, settings);
+      return settings;
+    }
+  } catch (error) {
+    console.warn("Receipt branding could not be refreshed; using the saved local copy:", error.message);
+  }
+  return cached || {
+    name: user.storeName || "",
+    address: "",
+    phone: "",
+    email: "",
+    logoUrl: "",
+    registrationNumber: "",
+    taxIdentificationNumber: "",
+    taxPin: "",
+    receiptFooter: "",
+    returnPolicy: "",
+    thankYouMessage: "",
+    receiptWidth: "58mm",
+  };
+}
 
 async function ensureSaleSyncedForPayment(saleId, tenant) {
   let local = db.get(
@@ -150,7 +236,9 @@ function saveSale(payload, tenant, cashierId) {
         localItemId: item.id,
         name: item.name,
         sku: item.sku,
+        barcode: item.barcode || null,
         quantity: requested.quantity,
+        unit: item.selling_unit || item.stock_unit || item.stockUnit || "pcs",
         unitPrice,
         costPrice,
         total: money(unitPrice * requested.quantity),
@@ -167,9 +255,18 @@ function saveSale(payload, tenant, cashierId) {
     const total = money(subtotal - discountAmount + tax);
     const costOfGoods = money(snapshots.reduce((sum, item) => sum + item.totalCost, 0));
     const grossProfit = money(subtotal - discountAmount - costOfGoods);
-    const amountPaid = money(payload.amountPaid ?? (payload.paymentStatus === "credit" ? 0 : total));
+    let amountPaid = money(payload.amountPaid ?? (payload.paymentStatus === "credit" ? 0 : total));
     if (amountPaid < 0 || amountPaid > total) {
       throw Object.assign(new Error("Amount paid must be between zero and total"), { statusCode: 400 });
+    }
+    const cashReceived = payload.cashReceived == null
+      ? amountPaid
+      : Number(payload.cashReceived);
+    if (!Number.isFinite(cashReceived) || cashReceived < 0) {
+      throw Object.assign(new Error("Cash received must be a valid non-negative amount"), { statusCode: 400 });
+    }
+    if (payload.paymentMethod === "cash") {
+      amountPaid = money(Math.min(cashReceived, total));
     }
     const pendingPayment = payload.paymentStatus === "pending";
     if (amountPaid < total && !pendingPayment &&
@@ -180,15 +277,60 @@ function saveSale(payload, tenant, cashierId) {
       ? "pending"
       : amountPaid >= total ? "paid" : amountPaid > 0 ? "partial" : "credit";
     const timestamp = new Date().toISOString();
-    const receiptNo = `R-${payload.saleId.slice(0, 12).toUpperCase()}`;
+    const receiptNo = `R-${payload.saleId.replace(/-/g, "").toUpperCase()}`;
+    const receiptSnapshot = {
+      version: 1,
+      business: payload.receiptBusinessInfo,
+      receiptNo,
+      saleId: payload.saleId,
+      createdAt: timestamp,
+      currency: payload.currency,
+      cashier: payload.cashier,
+      customer: {
+        id: payload.customerId,
+        name: payload.customerName,
+        phone: payload.customerPhone || null,
+        email: payload.customerEmail || null,
+      },
+      items: snapshots.map((item) => ({
+        description: item.name,
+        sku: item.sku,
+        barcode: item.barcode,
+        quantity: item.quantity,
+        unit: item.unit,
+        unitPrice: item.unitPrice,
+        total: item.total,
+      })),
+      subtotal,
+      discount: discountAmount,
+      taxRate: payload.taxRate,
+      tax,
+      total,
+      payment: {
+        method: payload.paymentMethod,
+        status: paymentStatus,
+        amountReceived: payload.paymentMethod === "cash"
+          ? money(cashReceived)
+          : amountPaid,
+        amountApplied: amountPaid,
+        changeGiven: payload.paymentMethod === "cash"
+          ? money(Math.max(0, cashReceived - total))
+          : 0,
+        outstandingBalance: money(total - amountPaid),
+        breakdown: [{
+          method: payload.paymentMethod,
+          amount: amountPaid,
+        }],
+      },
+    };
 
     const result = db.run(
       `INSERT INTO offline_sales (
          saleId, receiptNo, items, subtotal, discountAmount, taxRate, tax,
          total, costOfGoods, grossProfit, currency, paymentType, paymentMethod,
          paymentStatus, amountPaid, customerName, customerId, cashierId, storeId, adminId,
-         syncStatus, createdAt, updatedAt
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+         syncStatus, createdAt, updatedAt, receiptSnapshot
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       [
         payload.saleId, receiptNo, JSON.stringify(snapshots), subtotal,
         discountAmount, payload.taxRate, tax, total, costOfGoods, grossProfit,
@@ -196,6 +338,7 @@ function saveSale(payload, tenant, cashierId) {
         paymentStatus, amountPaid, payload.customerName, payload.customerId,
         cashierId,
         tenant.storeId, tenant.adminId, timestamp, timestamp,
+        JSON.stringify(receiptSnapshot),
       ]
     );
 
@@ -287,7 +430,7 @@ const createSale = asyncHandler(async (req, res) => {
   }
   const customer = customerId
     ? db.get(
-        `SELECT id, name FROM local_customers
+        `SELECT id, name, phone, email FROM local_customers
          WHERE id = ? AND adminId = ? AND storeId = ? AND deleted = 0`,
         [customerId, tenant.adminId, tenant.storeId]
       )
@@ -350,7 +493,15 @@ const createSale = asyncHandler(async (req, res) => {
     paymentMethod,
     currency,
     customerId,
+    customerPhone: customer?.phone || null,
+    customerEmail: customer?.email || null,
     customerName: customer?.name || String(body.customerName || "Walk-in Customer").trim().slice(0, 160),
+    receiptBusinessInfo: await getReceiptBusinessInfo(tenant, req.user),
+    cashier: {
+      id: req.user.id,
+      name: req.user.name || req.user.email || "Cashier",
+    },
+    cashReceived: body.cashReceived,
   }, tenant, req.user.id);
 
   if (result.sale.paymentStatus === "pending") {
@@ -403,6 +554,60 @@ const getSaleById = asyncHandler(async (req, res) => {
   }
 
   res.json(parseSale(sale));
+});
+
+const getSaleReceipt = asyncHandler(async (req, res) => {
+  const { adminId, storeId } = getTenant(req);
+  const identifier = String(req.params.id || "");
+  const sale = db.get(
+    `SELECT * FROM offline_sales
+     WHERE (saleId = ? OR receiptNo = ? OR CAST(id AS TEXT) = ?)
+       AND storeId = ? AND adminId = ?`,
+    [identifier, identifier, identifier, storeId, adminId],
+  );
+  if (!sale) {
+    return res.status(404).json({ message: "Receipt not found for this store" });
+  }
+
+  const parsed = parseSale(sale);
+  if (parsed.receiptSnapshot) {
+    return res.json({ receipt: parsed.receiptSnapshot, legacy: false });
+  }
+
+  return res.json({
+    legacy: true,
+    receipt: {
+      receiptNo: sale.receiptNo,
+      saleId: sale.saleId,
+      createdAt: sale.createdAt,
+      customer: { id: sale.customerId, name: sale.customerName },
+      items: parsed.items.map((item) => ({
+        description: item.name,
+        sku: item.sku,
+        barcode: item.barcode,
+        quantity: item.quantity,
+        unit: item.unit || "pcs",
+        unitPrice: item.unitPrice,
+        total: item.total,
+      })),
+      subtotal: sale.subtotal,
+      discount: sale.discountAmount,
+      tax: sale.tax,
+      total: sale.total,
+      payment: {
+        method: sale.paymentMethod,
+        status: sale.paymentStatus,
+        amountApplied: sale.amountPaid,
+        amountReceived: sale.amountPaid,
+        changeGiven: 0,
+        outstandingBalance: money(Number(sale.total) - Number(sale.amountPaid || 0)),
+        breakdown: [{ method: sale.paymentMethod, amount: sale.amountPaid }],
+      },
+      business: {
+        name: req.user.storeName || "",
+      },
+    },
+  });
 });
 
 /* =====================================================
@@ -475,7 +680,9 @@ const addSaleReceipt = asyncHandler(async (req, res) => {
     `SELECT * FROM customer_receipts WHERE id = ? AND adminId = ? AND storeId = ?`,
     [receiptId, adminId, storeId]
   );
-  if (duplicate) return res.json({ success: true, receipt: duplicate, replayed: true });
+  if (duplicate) {
+    return res.json({ success: true, receipt: parseCustomerReceipt(duplicate), replayed: true });
+  }
 
   const result = db.transaction(() => {
     const prior = db.get(
@@ -494,11 +701,45 @@ const addSaleReceipt = asyncHandler(async (req, res) => {
       throw Object.assign(new Error(`Payment exceeds outstanding balance of ${outstanding}`), { statusCode: 400 });
     }
 
+    const previousBalance = outstanding;
+    const remainingBalance = money(previousBalance - amount);
+    const saleSnapshot = sale.receiptSnapshot ? JSON.parse(sale.receiptSnapshot) : {};
+    const receiptNo = `CR-${receiptId.replace(/-/g, "").toUpperCase()}`;
+    const timestamp = new Date().toISOString();
+    const receiptSnapshot = {
+      version: 1,
+      type: "credit_collection",
+      business: saleSnapshot.business || { name: req.user.storeName || "" },
+      receiptNo,
+      saleReceiptNo: sale.receiptNo,
+      saleId: sale.saleId,
+      createdAt: timestamp,
+      currency: sale.currency || "KES",
+      cashier: {
+        id: req.user.id,
+        name: req.user.name || req.user.email || "Cashier",
+      },
+      customer: saleSnapshot.customer || {
+        id: sale.customerId,
+        name: sale.customerName || "Customer",
+      },
+      payment: {
+        method: paymentMethod,
+        reference: req.body.reference || null,
+        amountCollected: amount,
+        previousBalance,
+        outstandingBalance: remainingBalance,
+        status: remainingBalance === 0 ? "paid" : "partial",
+      },
+    };
+
     db.run(
-      `INSERT INTO customer_receipts (id, saleId, amount, paymentMethod, reference, storeId, adminId, createdBy)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [receiptId, sale.saleId, amount, paymentMethod, req.body.reference || null,
-        storeId, adminId, req.user.id]
+      `INSERT INTO customer_receipts (
+         id, saleId, receiptNo, amount, paymentMethod, reference, storeId, adminId,
+         createdBy, receiptSnapshot, syncStatus
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+      [receiptId, sale.saleId, receiptNo, amount, paymentMethod, req.body.reference || null,
+        storeId, adminId, req.user.id, JSON.stringify(receiptSnapshot)]
     );
     const amountPaid = money(Number(sale.amountPaid || 0) + amount);
     db.run(
@@ -506,10 +747,47 @@ const addSaleReceipt = asyncHandler(async (req, res) => {
         updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
       [amountPaid, amountPaid >= Number(sale.total) ? "paid" : "partial", sale.id]
     );
-    return { receipt: db.get("SELECT * FROM customer_receipts WHERE id = ?", [receiptId]), replayed: false };
+    return {
+      receipt: db.get(
+        `SELECT * FROM customer_receipts WHERE id = ? AND adminId = ? AND storeId = ?`,
+        [receiptId, adminId, storeId],
+      ),
+      replayed: false,
+    };
   });
 
-  res.status(result.replayed ? 200 : 201).json({ success: true, ...result });
+  if (!result.replayed) await syncOfflineSales();
+  res.status(result.replayed ? 200 : 201).json({
+    success: true,
+    ...result,
+    receipt: parseCustomerReceipt(result.receipt),
+  });
+});
+
+const getCustomerReceipts = asyncHandler(async (req, res) => {
+  const { adminId, storeId } = getTenant(req);
+  const rows = db.all(
+    `SELECT * FROM customer_receipts
+     WHERE adminId = ? AND storeId = ? AND receiptSnapshot IS NOT NULL
+     ORDER BY paidAt DESC
+     LIMIT 500`,
+    [adminId, storeId],
+  );
+  res.json(rows.map(parseCustomerReceipt));
+});
+
+const getCustomerReceipt = asyncHandler(async (req, res) => {
+  const { adminId, storeId } = getTenant(req);
+  const receipt = db.get(
+    `SELECT * FROM customer_receipts
+     WHERE id = ? AND adminId = ? AND storeId = ? AND receiptSnapshot IS NOT NULL`,
+    [req.params.receiptId, adminId, storeId],
+  );
+  if (!receipt) return res.status(404).json({ message: "Collection receipt not found" });
+  res.json({
+    receipt: parseCustomerReceipt(receipt).receiptSnapshot,
+    legacy: false,
+  });
 });
 
 /* =====================================================
@@ -556,8 +834,11 @@ module.exports = {
   createSale,
   getSales,
   getSaleById,
+  getSaleReceipt,
   getDailySummary,
   getReceivables,
   addSaleReceipt,
+  getCustomerReceipts,
+  getCustomerReceipt,
   deleteSale,
 };

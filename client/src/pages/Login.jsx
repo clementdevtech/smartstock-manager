@@ -8,7 +8,13 @@ import { login } from "../services/auth";
 import { useToast } from "../hooks/use-toast";
 import { Link } from "react-router-dom";
 import { getStaffHomePath } from "../config/staffAccess";
-import { api, cacheDesktopOfflineSession } from "../utils/api";
+import {
+  api,
+  API_MODE_KEY,
+  cacheDesktopOfflineSession,
+  saveAuthToken,
+} from "../utils/api";
+import { saveOfflineScannerGrant } from "../services/scanner/offlineScannerSession";
 import AuthExperienceShell from "../components/AuthExperienceShell";
 import { getAuthErrorMessage } from "../utils/authError";
 import { hasAdminDeviceSetup, requiresAdminDeviceSetup } from "../utils/deviceSetup";
@@ -32,7 +38,7 @@ import {
 import { Button } from "../components/ui/button";
 
 export default function Login() {
-  const { loginUser } = useContext(AuthContext);
+  const { loginUser, offlineGrantAvailable, enterOfflineScanner } = useContext(AuthContext);
   const navigate = useNavigate();
   const { toast } = useToast();
   const { register, handleSubmit } = useForm();
@@ -97,14 +103,28 @@ export default function Login() {
         void cacheDesktopOfflineSession(data);
       }
 
-      /**
-       * ✅ IMPORTANT
-       * Token MUST be stored BEFORE updating context
-       */
-      if (remember) {
-        localStorage.setItem("token", res.token);
-      } else {
-        sessionStorage.setItem("token", res.token);
+      let secureSessionWarning = "";
+      try {
+        await saveAuthToken(res.token, remember);
+      } catch (storageError) {
+        if (!window.electronAPI?.isDesktop || !remember) throw storageError;
+        await saveAuthToken(res.token, false);
+        secureSessionWarning = "Secure storage is unavailable; this sign-in will last only until this window closes.";
+      }
+
+      let offlineGrantSaved = false;
+      if (window.electronAPI?.isDesktop && localStorage.getItem(API_MODE_KEY) === "hosted") {
+        try {
+          offlineGrantSaved = await saveOfflineScannerGrant(res.user);
+        } catch (grantError) {
+          secureSessionWarning = grantError.message || "Offline scanner access could not be secured on this device.";
+        }
+      } else if (window.electronAPI?.isDesktop) {
+        try {
+          await window.electronAPI.clearOfflineScannerGrant?.();
+        } catch (grantError) {
+          console.error("Previous offline scanner grant could not be cleared:", grantError);
+        }
       }
 
       let biometricSetupMessage = "";
@@ -135,12 +155,19 @@ export default function Login() {
       /**
        * ✅ Hydrate AuthContext
        */
-      loginUser(res.user);
+      loginUser(res.user, { offlineGrantAvailable: offlineGrantSaved });
 
       toast({
         title: "Welcome back!",
         description: `Logged in as ${res.user.email}`,
       });
+      if (secureSessionWarning) {
+        toast({
+          title: "Offline access unavailable",
+          description: secureSessionWarning,
+          variant: "destructive",
+        });
+      }
       if (biometricSetupMessage) {
         toast({
           title: "Biometric sign-in was not enabled",
@@ -165,8 +192,7 @@ export default function Login() {
     setBiometricError("");
     try {
       const { token } = await authenticateBiometricQuickSignIn();
-      localStorage.setItem("token", token);
-      sessionStorage.removeItem("token");
+      await saveAuthToken(token, true);
 
       const user = await api("/api/auth/me", "GET");
       const eligibility = await getBiometricEligibility();
@@ -198,6 +224,19 @@ export default function Login() {
       });
     } finally {
       setBiometricWorking(false);
+    }
+  };
+
+  const onOfflineScanner = async () => {
+    try {
+      await enterOfflineScanner();
+      navigate("/inventory", { replace: true });
+    } catch (error) {
+      toast({
+        title: "Offline scanner unavailable",
+        description: error.message || "Connect and sign in again to enable offline scanning.",
+        variant: "destructive",
+      });
     }
   };
 
@@ -321,6 +360,21 @@ export default function Login() {
             </CardContent>
 
             <CardFooter className="flex flex-col space-y-3">
+              {offlineGrantAvailable && window.electronAPI?.isDesktop && (
+                <div className="w-full space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-center dark:border-amber-900 dark:bg-amber-950/30">
+                  <p className="text-xs text-amber-900 dark:text-amber-200">
+                    A saved local scanner session is available for up to 24 hours. Online inventory, sales, and account features remain unavailable.
+                  </p>
+                  <Button
+                    type="button"
+                    onClick={onOfflineScanner}
+                    disabled={loading || biometricWorking}
+                    className="w-full border border-amber-600 bg-transparent font-semibold text-amber-800 hover:bg-amber-100 dark:text-amber-200 dark:hover:bg-amber-950"
+                  >
+                    Open offline scanner
+                  </Button>
+                </div>
+              )}
               {biometricStatus?.hasCredential && (
                 <>
                   <Button

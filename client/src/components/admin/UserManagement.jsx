@@ -3,6 +3,7 @@ import { KeyRound, Save, Shield, Trash2, UserPlus, X } from "lucide-react";
 import {
   createUser,
   deleteUserAccount,
+  getResourcePermissions,
   getUsers,
   resetUserPassword,
   updateUserPermissions,
@@ -19,6 +20,8 @@ const initialForm = {
 
 export default function UserManagement() {
   const [users, setUsers] = useState([]);
+  const [resourcePermissionGroups, setResourcePermissionGroups] = useState([]);
+  const [resourcePermissionActions, setResourcePermissionActions] = useState([]);
   const [passwords, setPasswords] = useState({});
   const [form, setForm] = useState(initialForm);
   const [error, setError] = useState("");
@@ -32,8 +35,13 @@ export default function UserManagement() {
 
   const load = useCallback(async () => {
     try {
-      const res = await getUsers();
+      const [res, resourcePermissions] = await Promise.all([
+        getUsers(),
+        getResourcePermissions(),
+      ]);
       setUsers(Array.isArray(res) ? res : res?.users ?? []);
+      setResourcePermissionGroups(resourcePermissions.groups || []);
+      setResourcePermissionActions(resourcePermissions.actions || []);
       setError("");
     } catch (err) {
       setError(err.message || "Could not load store staff");
@@ -78,6 +86,15 @@ export default function UserManagement() {
     }));
   };
 
+  const toggleFormResourcePermission = (permissionId) => {
+    setForm((current) => ({
+      ...current,
+      permissions: current.permissions.includes(permissionId)
+        ? current.permissions.filter((permission) => permission !== permissionId)
+        : [...current.permissions, permissionId],
+    }));
+  };
+
   const updatePassword = async (user) => {
     const password = passwords[user.email] || "";
     setError("");
@@ -105,6 +122,12 @@ export default function UserManagement() {
     setPermissionDraft((current) => current.includes(pageId)
       ? current.filter((permission) => permission !== pageId)
       : [...current, pageId]);
+  };
+
+  const toggleStaffResourcePermission = (permissionId) => {
+    setPermissionDraft((current) => current.includes(permissionId)
+      ? current.filter((permission) => permission !== permissionId)
+      : [...current, permissionId]);
   };
 
   const savePermissions = async (user) => {
@@ -225,6 +248,13 @@ export default function UserManagement() {
             ))}
           </div>
         </fieldset>
+        <ResourcePermissionOptions
+          groups={resourcePermissionGroups}
+          actions={resourcePermissionActions}
+          permissions={form.permissions}
+          onToggle={toggleFormResourcePermission}
+          legend="Resource Centre permissions"
+        />
         <button
           type="submit"
           disabled={saving}
@@ -250,7 +280,12 @@ export default function UserManagement() {
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Access: {(user.permissions || []).map((id) => STAFF_PAGES.find((page) => page.id === id)?.label || id).join(", ") || "No pages"}
+              Access: {(user.permissions || []).map((id) =>
+                STAFF_PAGES.find((page) => page.id === id)?.label ||
+                resourcePermissionGroups.flatMap((group) => group.permissions || [])
+                  .find((permission) => permission.id === id)?.label ||
+                id
+              ).join(", ") || "No pages"}
             </p>
             {editingPermissionsId === String(user.id) ? (
               <fieldset className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
@@ -268,6 +303,13 @@ export default function UserManagement() {
                     </label>
                   ))}
                 </div>
+                <ResourcePermissionOptions
+                  groups={resourcePermissionGroups}
+                  actions={resourcePermissionActions}
+                  permissions={permissionDraft}
+                  onToggle={toggleStaffResourcePermission}
+                  legend="Resource Centre permissions"
+                />
                 <div className="flex gap-2">
                   <button
                     type="button"
@@ -302,17 +344,20 @@ export default function UserManagement() {
                 Edit page access
               </button>
             )}
-            <div className="flex min-w-0 gap-2">
-              <input
-                className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                type="password"
-                autoComplete="new-password"
-                minLength={12}
-                maxLength={128}
-                placeholder="Set a new password (12+ characters)"
-                value={passwords[user.email] || ""}
-                onChange={(event) => setPasswords((current) => ({ ...current, [user.email]: event.target.value }))}
-              />
+            <div className="flex min-w-0 items-end gap-2">
+              <label className="block min-w-0 flex-1 space-y-1 text-xs font-medium">
+                <span>Set New Password for {user.name || user.email}</span>
+                <input
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  maxLength={128}
+                  placeholder="Use at least 12 characters"
+                  value={passwords[user.email] || ""}
+                  onChange={(event) => setPasswords((current) => ({ ...current, [user.email]: event.target.value }))}
+                />
+              </label>
               <button
                 type="button"
                 onClick={() => updatePassword(user)}
@@ -336,5 +381,36 @@ export default function UserManagement() {
         ))}
       </div>
     </div>
+  );
+}
+
+function ResourcePermissionOptions({ groups, actions, permissions, onToggle, legend }) {
+  return (
+    <fieldset className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+      <legend className="px-1 text-sm font-semibold">{legend}</legend>
+      {groups.length === 0 ? (
+        <p className="text-sm text-slate-500">Resource permissions are unavailable.</p>
+      ) : groups.map((group) => (
+        <fieldset key={group.id} className="rounded-lg border border-slate-200 p-2 dark:border-slate-800">
+          <legend className="px-1 text-xs font-semibold">{group.label}</legend>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {group.permissions.map((permission) => (
+              <label key={permission.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
+                <input
+                  type="checkbox"
+                  checked={permissions.includes(permission.id)}
+                  onChange={() => onToggle(permission.id)}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                {permission.label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ))}
+      <p className="text-xs text-slate-500">
+        {actions.map((action) => action.label).join(", ")} are controlled independently. Financial access is not granted by page access alone.
+      </p>
+    </fieldset>
   );
 }

@@ -11,6 +11,53 @@ process.env.SMARTSTOCK_APP_DATA = appData;
 process.env.JWT_SECRET = "auth-middleware-test-secret";
 const sqlite = require("../sqlite");
 
+function cacheEmployee(email) {
+  sqlite.run(
+    `INSERT INTO local_users
+       (email, password, role, name, staffRole, storeId, adminId)
+     VALUES (?, 'unused-hash', 'user', 'Cached Employee', 'employee', 'store-1', 'admin-1')`,
+    [email],
+  );
+}
+
+async function authenticateCachedEmployee(email) {
+  const middlewarePath = require.resolve("../middleware/authMiddleware");
+  delete require.cache[middlewarePath];
+  const { protect } = require("../middleware/authMiddleware");
+  const req = {
+    baseUrl: "/api/auth",
+    path: "/me",
+    method: "GET",
+    headers: {
+      authorization: `Bearer ${jwt.sign({
+        id: "employee-1",
+        email,
+        role: "employee",
+        adminId: "admin-1",
+        storeId: "store-1",
+      }, process.env.JWT_SECRET)}`,
+    },
+  };
+  let responseStatus = null;
+  let nextCalled = false;
+  const res = {
+    status(code) {
+      responseStatus = code;
+      return this;
+    },
+    json() {},
+  };
+
+  try {
+    await protect(req, res, () => {
+      nextCalled = true;
+    });
+    return { req, responseStatus, nextCalled };
+  } finally {
+    delete require.cache[middlewarePath];
+  }
+}
+
 test("authenticated admin without a store is assigned one before request handlers run", async () => {
   const originalQuery = db.query;
   const calls = [];
@@ -210,6 +257,92 @@ test("a deleted admin's online token is rejected rather than trusted from its cl
     db.query = originalQuery;
     db.dbStatus = originalDbStatus;
     delete require.cache[middlewarePath];
+  }
+});
+
+test("revoked employee access is rejected even when its local cache is still active", async () => {
+  const originalQuery = db.query;
+  const originalDbStatus = db.dbStatus;
+  const email = "revoked-employee@example.test";
+  db.dbStatus = () => ({ connected: true });
+  db.query = async (sql) => {
+    if (sql.includes("SELECT sa.deleted_at")) return { rows: [] };
+    return { rows: [] };
+  };
+  cacheEmployee(email);
+
+  try {
+    const result = await authenticateCachedEmployee(email);
+    assert.equal(result.responseStatus, 401);
+    assert.equal(result.nextCalled, false);
+  } finally {
+    sqlite.run("DELETE FROM local_users WHERE email = ?", [email]);
+    db.query = originalQuery;
+    db.dbStatus = originalDbStatus;
+  }
+});
+
+test("staff authentication fails closed when the control revocation lookup errors", async () => {
+  const originalQuery = db.query;
+  const originalDbStatus = db.dbStatus;
+  const email = "lookup-error-employee@example.test";
+  db.dbStatus = () => ({ connected: true });
+  db.query = async (sql) => {
+    if (sql.includes("SELECT sa.deleted_at")) {
+      throw Object.assign(new Error("Control database unavailable"), { code: "ETIMEDOUT" });
+    }
+    return { rows: [] };
+  };
+  cacheEmployee(email);
+
+  try {
+    const result = await authenticateCachedEmployee(email);
+    assert.equal(result.responseStatus, 503);
+    assert.equal(result.nextCalled, false);
+  } finally {
+    sqlite.run("DELETE FROM local_users WHERE email = ?", [email]);
+    db.query = originalQuery;
+    db.dbStatus = originalDbStatus;
+  }
+});
+
+test("cached employee remains authorized while PostgreSQL is offline", async () => {
+  const originalQuery = db.query;
+  const originalDbStatus = db.dbStatus;
+  const email = "offline-employee@example.test";
+  db.dbStatus = () => ({ connected: false });
+  db.query = async () => {
+    assert.fail("Control PostgreSQL should not be queried while disconnected");
+  };
+  cacheEmployee(email);
+
+  try {
+    const result = await authenticateCachedEmployee(email);
+    assert.equal(result.responseStatus, null);
+    assert.equal(result.nextCalled, true);
+    assert.equal(result.req.user.authSource, "sqlite");
+  } finally {
+    sqlite.run("DELETE FROM local_users WHERE email = ?", [email]);
+    db.query = originalQuery;
+    db.dbStatus = originalDbStatus;
+  }
+});
+
+test("offline staff token claims are rejected without a cached employee record", async () => {
+  const originalQuery = db.query;
+  const originalDbStatus = db.dbStatus;
+  db.dbStatus = () => ({ connected: false });
+  db.query = async () => {
+    assert.fail("Control PostgreSQL should not be queried while disconnected");
+  };
+
+  try {
+    const result = await authenticateCachedEmployee("uncached-employee@example.test");
+    assert.equal(result.responseStatus, 401);
+    assert.equal(result.nextCalled, false);
+  } finally {
+    db.query = originalQuery;
+    db.dbStatus = originalDbStatus;
   }
 });
 

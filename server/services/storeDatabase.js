@@ -139,11 +139,17 @@ function createStoreDatabaseService({
           admin_id TEXT NOT NULL,
           store_id TEXT NOT NULL,
           business_type TEXT NOT NULL DEFAULT 'retail'
-            CHECK (business_type IN ('retail', 'pharmacy', 'restaurant', 'wholesale', 'electronics', 'hardware')),
+            CHECK (business_type IN ('retail', 'pharmacy', 'restaurant', 'hotel', 'wholesale', 'electronics', 'hardware')),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           PRIMARY KEY (admin_id, store_id)
         )
-      `).catch((error) => {
+      `).then(async () => {
+        const migration = STORE_MIGRATIONS.find(
+          ({ version }) => version === "011_hotel_business_profile"
+        );
+        if (!migration) throw new Error("Hotel business profile migration is missing");
+        await queryControl(migration.sql);
+      }).catch((error) => {
         controlStorePreferencesSchemaReady = null;
         throw error;
       });
@@ -153,13 +159,19 @@ function createStoreDatabaseService({
 
   async function ensureControlInventoryOptionsSchema() {
     if (!controlInventoryOptionsSchemaReady) {
-      const migration = STORE_MIGRATIONS.find(
-        ({ version }) => version === "004_inventory_options_and_preferences"
+      const migrations = STORE_MIGRATIONS.filter(
+        ({ version }) => [
+          "004_inventory_options_and_preferences",
+          "011_hotel_business_profile",
+        ].includes(version)
       );
-      if (!migration) {
-        throw new Error("Store inventory options migration is missing");
+      if (migrations.length !== 2) {
+        throw new Error("Store inventory options migrations are missing");
       }
-      controlInventoryOptionsSchemaReady = queryControl(migration.sql).catch((error) => {
+      controlInventoryOptionsSchemaReady = migrations.reduce(
+        (pending, migration) => pending.then(() => queryControl(migration.sql)),
+        Promise.resolve(),
+      ).catch((error) => {
         controlInventoryOptionsSchemaReady = null;
         throw error;
       });
@@ -313,6 +325,7 @@ function createStoreDatabaseService({
         "smartstock_expenses",
         "smartstock_supplier_payments",
         "smartstock_sales_targets",
+        "smartstock_scanner_history",
       ]) {
         const table = await client.query(
           "SELECT to_regclass($1) AS table_name",

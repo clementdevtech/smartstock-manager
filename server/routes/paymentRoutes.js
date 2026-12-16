@@ -6,6 +6,7 @@ const {
   createCheckout,
   createTerminalIntent,
   confirmTerminalIntent,
+  reconcileMpesaIntent,
   getPaymentStatus,
   listRecentIntents,
   stripeWebhook,
@@ -43,6 +44,7 @@ router.use(protect);
 router.post("/checkout", createCheckout);
 router.post("/terminal/intents", createTerminalIntent);
 router.post("/terminal/intents/:intentId/confirm", confirmTerminalIntent);
+router.post("/intents/:intentId/reconcile", reconcileMpesaIntent);
 router.get("/intents", listRecentIntents);
 router.get("/intents/:intentId", getPaymentStatus);
 

@@ -13,6 +13,7 @@ const {
 } = require("../controllers/adminDatabaseController");
 const { protect } = require("../middleware/authMiddleware");
 const requireAdmin = require("../middleware/adminMiddleware");
+const { RESOURCE_PERMISSION_GROUPS, RESOURCE_ACTIONS } = require("../utils/resourcePermissions");
 
 const requireStoreAdmin = (req, res, next) => {
   if (req.user.role?.toLowerCase() !== "admin") {
@@ -26,6 +27,9 @@ router.use(requireAdmin);
 
 router.post("/users", requireStoreAdmin, createUser);
 router.get("/users", requireStoreAdmin, getUsers);
+router.get("/resource-permissions", requireStoreAdmin, (_req, res) => {
+  res.json({ groups: RESOURCE_PERMISSION_GROUPS, actions: RESOURCE_ACTIONS });
+});
 router.put("/users/:id/permissions", requireStoreAdmin, updateUserPermissions);
 router.delete("/users/:id", requireStoreAdmin, deleteUser);
 router.post("/reset-password", requireStoreAdmin, resetPassword);

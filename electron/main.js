@@ -923,6 +923,114 @@ ipcMain.handle("device-setup:complete", (event, adminId) => {
   return { complete: true };
 });
 
+function validateStoredToken(token) {
+  if (typeof token !== "string" || !token.trim() || token.length > 8192) {
+    throw new TypeError("Invalid authentication token.");
+  }
+  return token;
+}
+
+function assertOfflineScannerGrant(grant) {
+  const user = grant?.user;
+  const now = Date.now();
+  const maxLifetime = 24 * 60 * 60 * 1000;
+  if (
+    !user ||
+    typeof user.id !== "string" ||
+    typeof user.adminId !== "string" ||
+    typeof user.storeId !== "string" ||
+    user.role?.toLowerCase() !== "admin" ||
+    !Number.isFinite(grant.issuedAt) ||
+    !Number.isFinite(grant.expiresAt) ||
+    grant.issuedAt > now + 60_000 ||
+    grant.expiresAt <= now ||
+    grant.expiresAt - grant.issuedAt > maxLifetime
+  ) {
+    throw new TypeError("Invalid or expired offline scanner grant.");
+  }
+  return {
+    user: {
+      id: user.id,
+      name: String(user.name || user.email || "Store administrator").slice(0, 200),
+      email: String(user.email || "").slice(0, 320),
+      role: "admin",
+      adminId: user.adminId,
+      storeId: user.storeId,
+      storeName: String(user.storeName || "").slice(0, 200),
+      permissions: [],
+    },
+    issuedAt: grant.issuedAt,
+    expiresAt: grant.expiresAt,
+  };
+}
+
+ipcMain.handle("auth-token:save", (event, token) => {
+  assertMainWindowSender(event);
+  secureStore.save("SMARTSTOCK_AUTH_TOKEN", validateStoredToken(token));
+  return { saved: true };
+});
+
+ipcMain.handle("auth-token:load", (event) => {
+  assertMainWindowSender(event);
+  return secureStore.load("SMARTSTOCK_AUTH_TOKEN");
+});
+
+ipcMain.handle("auth-token:clear", (event) => {
+  assertMainWindowSender(event);
+  secureStore.remove("SMARTSTOCK_AUTH_TOKEN");
+  return { cleared: true };
+});
+
+ipcMain.handle("offline-session:save", (event, token) => {
+  assertMainWindowSender(event);
+  secureStore.save("SMARTSTOCK_OFFLINE_SESSION_TOKEN", validateStoredToken(token));
+  return { saved: true };
+});
+
+ipcMain.handle("offline-session:load", (event) => {
+  assertMainWindowSender(event);
+  return secureStore.load("SMARTSTOCK_OFFLINE_SESSION_TOKEN");
+});
+
+ipcMain.handle("offline-session:clear", (event) => {
+  assertMainWindowSender(event);
+  secureStore.remove("SMARTSTOCK_OFFLINE_SESSION_TOKEN");
+  return { cleared: true };
+});
+
+ipcMain.handle("offline-scanner-grant:save", (event, grant) => {
+  assertMainWindowSender(event);
+  secureStore.save(
+    "SMARTSTOCK_OFFLINE_SCANNER_GRANT",
+    JSON.stringify(assertOfflineScannerGrant(grant)),
+  );
+  return { saved: true };
+});
+
+ipcMain.handle("offline-scanner-grant:load", (event) => {
+  assertMainWindowSender(event);
+  const value = secureStore.load("SMARTSTOCK_OFFLINE_SCANNER_GRANT");
+  if (!value) return null;
+  let grant;
+  try {
+    grant = JSON.parse(value);
+  } catch {
+    throw new Error("The stored offline scanner grant is invalid.");
+  }
+  try {
+    return assertOfflineScannerGrant(grant);
+  } catch {
+    secureStore.remove("SMARTSTOCK_OFFLINE_SCANNER_GRANT");
+    return null;
+  }
+});
+
+ipcMain.handle("offline-scanner-grant:clear", (event) => {
+  assertMainWindowSender(event);
+  secureStore.remove("SMARTSTOCK_OFFLINE_SCANNER_GRANT");
+  return { cleared: true };
+});
+
 ipcMain.handle("open-payment-url", async (_event, target) => {
   let url;
   try {

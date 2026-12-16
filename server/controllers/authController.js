@@ -20,6 +20,8 @@ const generateToken = (user) => {
     id: user.id,
     role: user.role
   };
+  const isDesktopStaffSession = process.env.ELECTRON_RUN === "true" &&
+    ["employee", "user", "store_manager"].includes(String(user.role || "").toLowerCase());
 
   if (user.email) payload.email = user.email;
   if (user.adminId) payload.adminId = user.adminId;
@@ -28,7 +30,7 @@ const generateToken = (user) => {
   }
 
   return jwt.sign(payload, process.env.JWT_SECRET, {
-    expiresIn: "7d"
+    expiresIn: isDesktopStaffSession ? "24h" : "7d"
   });
 };
 

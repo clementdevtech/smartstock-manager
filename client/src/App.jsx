@@ -30,6 +30,9 @@ const Customers = lazy(() => import("./pages/Customers"));
 const Payments = lazy(() => import("./pages/Payments"));
 const SuperAdmin = lazy(() => import("./pages/SuperAdmin"));
 const Activity = lazy(() => import("./pages/Activity"));
+const Resources = lazy(() => import("./pages/Resources"));
+const AccountingSetup = lazy(() => import("./pages/AccountingSetup"));
+const StockCounts = lazy(() => import("./pages/StockCounts"));
 const Login = lazy(() => import("./pages/Login"));
 const Register = lazy(() => import("./pages/Register"));
 
@@ -128,7 +131,7 @@ function LoadingScreen({ authPage = false }) {
 }
 
 function AppContent() {
-  const { user, loading, logoutUser } = useContext(AuthContext);
+  const { user, loading, logoutUser, offlineScannerOnly } = useContext(AuthContext);
   const location = useLocation();
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(
     () => localStorage.getItem("sidebarCollapsed") === "true"
@@ -143,7 +146,7 @@ function AppContent() {
     "/reset-password",
   ];
 
-  const hideLayout = authPages.some((path) =>
+  const hideLayout = offlineScannerOnly || authPages.some((path) =>
     currentPath.startsWith(path)
   );
   const guide = hideLayout
@@ -154,7 +157,7 @@ function AppContent() {
       });
 
   useEffect(() => {
-    if (!user?.id || !user?.storeId) return undefined;
+    if (offlineScannerOnly || !user?.id || !user?.storeId) return undefined;
     const surface = currentPath.startsWith("/pos")
       ? "point-of-sale"
       : currentPath.startsWith("/inventory")
@@ -177,7 +180,7 @@ function AppContent() {
     sendHeartbeat();
     const timer = window.setInterval(sendHeartbeat, 30_000);
     return () => window.clearInterval(timer);
-  }, [user?.id, user?.storeId, currentPath]);
+  }, [user?.id, user?.storeId, currentPath, offlineScannerOnly]);
 
   const isSuperAdmin = user?.role?.toLowerCase() === "superadmin";
   const isEmployee = ["employee", "user"].includes(user?.role?.toLowerCase());
@@ -253,6 +256,8 @@ function AppContent() {
                 element={
                   !user
                     ? <Navigate to="/login" replace />
+                    : offlineScannerOnly
+                      ? <Navigate to="/inventory" replace />
                     : isSuperAdmin
                       ? <Navigate to="/super-admin" replace />
                       : user.role?.toLowerCase() === "admin"
@@ -305,6 +310,33 @@ function AppContent() {
               element={
                 <AdminRoute permission="reports">
                   <Reports />
+                </AdminRoute>
+              }
+            />
+
+            <Route
+              path="/resource-centre"
+              element={
+                <AdminRoute permission="resources">
+                  <Resources />
+                </AdminRoute>
+              }
+            />
+
+            <Route
+              path="/accounting-setup"
+              element={
+                <AdminRoute>
+                  <AccountingSetup />
+                </AdminRoute>
+              }
+            />
+
+            <Route
+              path="/stock-counts"
+              element={
+                <AdminRoute>
+                  <StockCounts />
                 </AdminRoute>
               }
             />
@@ -386,6 +418,8 @@ function AppContent() {
                 element={
                   !user
                     ? <Navigate to="/login" replace />
+                    : offlineScannerOnly
+                      ? <Navigate to="/inventory" replace />
                     : isSuperAdmin
                       ? <Navigate to="/super-admin" replace />
                       : user.role?.toLowerCase() === "admin"

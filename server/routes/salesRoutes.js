@@ -6,8 +6,11 @@ const {
   createSale,
   getSales,
   getSaleById,
+  getSaleReceipt,
   getDailySummary,
   getReceivables,
+  getCustomerReceipts,
+  getCustomerReceipt,
   addSaleReceipt,
   deleteSale,
 } = require('../controllers/salesController');
@@ -22,7 +25,11 @@ router.route('/summary/daily')
 
 router.get('/receivables', protect, getReceivables);
 
+router.get('/customer-receipts', protect, getCustomerReceipts);
+router.get('/customer-receipts/:receiptId', protect, getCustomerReceipt);
 router.post('/:saleId/receipts', protect, addSaleReceipt);
+
+router.get('/:id/receipt', protect, getSaleReceipt);
 
 router.route('/:id')
   .get(protect, getSaleById)

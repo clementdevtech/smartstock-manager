@@ -63,6 +63,14 @@ test("USB scanner buffer accepts rapid complete reads and rejects slow typing", 
   assert.equal(scanner.push("Enter", 3020), "");
 });
 
+test("USB scanner buffer accepts Tab as an Enter-equivalent suffix", () => {
+  const scanner = new BarcodeScanBuffer();
+  for (const [index, key] of [..."EAN128"].entries()) {
+    assert.equal(scanner.push(key, index * 8), "");
+  }
+  assert.equal(scanner.push("Tab", 56), "EAN128");
+});
+
 test("camera scanner suppresses repeat frames without blocking later scans", () => {
   const history = new Map();
   assert.equal(acceptCameraBarcode(history, "12345", 100), true);

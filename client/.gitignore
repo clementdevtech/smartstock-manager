@@ -1,5 +1,6 @@
 node_modules
 dist
+public/scanner-assets/
 .vscode
 .DS_Store
 .env

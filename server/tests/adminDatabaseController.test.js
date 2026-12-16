@@ -136,7 +136,7 @@ test("admin database save verifies, migrates, encrypts URL and CA, and invalidat
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.success, true);
     assert.equal(res.body.configured, true);
-    assert.equal(res.body.schemaVersion, "006_staff_recovery");
+    assert.equal(res.body.schemaVersion, "013_stock_count_sessions");
     assert.deepEqual(verifiedConnection, {
       url: connectionString,
       ca: `${caCertificate.trim()}\n`,

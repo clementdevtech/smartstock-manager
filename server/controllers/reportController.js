@@ -12,14 +12,9 @@ function getTenant(req) {
   };
 }
 
-exports.financialSummary = asyncHandler(async (req, res) => {
-  const { adminId, storeId } = req.user;
-  const currentMonth = new Date().toISOString().slice(0, 7);
-  const from = String(req.query.from || `${currentMonth}-01`);
-  const to = String(req.query.to || new Date().toISOString().slice(0, 10));
+async function getFinancialSummaryData({ adminId, storeId, from, to }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
-    res.status(400);
-    throw new Error("Provide a valid date range");
+    throw Object.assign(new Error("Provide a valid date range"), { statusCode: 400 });
   }
 
   const sales = sqlite.all(
@@ -113,14 +108,24 @@ exports.financialSummary = asyncHandler(async (req, res) => {
     };
   });
 
-  res.json({
+  return {
     from,
     to,
-    basis: "cash expenses; cost of goods recognized at sale",
+    basis: "operational summary only; cash expenses and sale-time cost snapshots; not a verified profit-and-loss or cash-flow statement",
     byCurrency,
     dailySales,
     paymentBreakdown,
-  });
+  };
+}
+
+exports.getFinancialSummaryData = getFinancialSummaryData;
+exports.financialSummary = asyncHandler(async (req, res) => {
+  const { adminId, storeId } = getTenant(req);
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const from = String(req.query.from || `${currentMonth}-01`);
+  const to = String(req.query.to || new Date().toISOString().slice(0, 10));
+  const data = await getFinancialSummaryData({ adminId, storeId, from, to });
+  res.json(data);
 });
 
 exports.topProducts = asyncHandler(async (req, res) => {
@@ -154,59 +159,11 @@ exports.topProducts = asyncHandler(async (req, res) => {
 });
 
 /* =====================================================
-   📊 BALANCE SHEET (ANY DATE RANGE)
+   📊 BALANCE SHEET
 ===================================================== */
 exports.balanceSheet = asyncHandler(async (req, res) => {
-  const { from, to } = req.query;
-  const { adminId, storeId } = getTenant(req);
-
-  let sales, expenses;
-
-  try {
-    sales = await queryForStore(
-      adminId,
-      storeId,
-      `
-      SELECT
-        COALESCE(SUM(total),0) AS revenue,
-        COALESCE(SUM(gross_profit),0) AS profit
-      FROM smartstock_sales
-      WHERE admin_id=$1 AND store_id=$2 AND voided = false
-        AND sale_date >= $3::date
-        AND sale_date < $4::date + INTERVAL '1 day'
-      `,
-      [adminId, storeId, from, to]
-    );
-
-    expenses = await queryForStore(
-      adminId,
-      storeId,
-      `
-      SELECT
-        COALESCE(SUM(amount),0) AS expenses
-      FROM smartstock_expenses
-      WHERE admin_id=$1 AND store_id=$2
-        AND paid_at IS NOT NULL
-        AND paid_at >= $3::date
-        AND paid_at < $4::date + INTERVAL '1 day'
-      `,
-      [adminId, storeId, from, to]
-    );
-  } catch (err) {
-    return res.status(503).json({
-      message: "Balance sheet unavailable (offline mode)",
-    });
-  }
-
-  const revenue = Number(sales.rows[0].revenue);
-  const profit = Number(sales.rows[0].profit);
-  const totalExpenses = Number(expenses.rows[0].expenses);
-
-  res.json({
-    revenue,
-    gross_profit: profit,
-    total_expenses: totalExpenses,
-    net_profit: profit - totalExpenses,
+  res.status(501).json({
+    message: "Balance sheet unavailable until verified accounting balances and a posted ledger are available.",
   });
 });
 

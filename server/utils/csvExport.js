@@ -9,13 +9,13 @@ function protectSpreadsheetValue(value) {
   return `'${value}`;
 }
 
-function toSafeCsv(rows) {
+function toSafeCsv(rows, fields) {
   const safeRows = rows.map((row) =>
     Object.fromEntries(
       Object.entries(row).map(([field, value]) => [field, protectSpreadsheetValue(value)])
     )
   );
-  return new Parser().parse(safeRows);
+  return new Parser(fields ? { fields } : undefined).parse(safeRows);
 }
 
 module.exports = toSafeCsv;

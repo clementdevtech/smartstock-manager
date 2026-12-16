@@ -50,6 +50,73 @@ test("existing local users without explicit permissions retain point-of-sale acc
   assert.equal(access.nextCalled, true);
 });
 
+test("receipt retrieval is available to POS, sales, customer, and operations staff", () => {
+  for (const permission of ["pos", "sales", "customers", "operations"]) {
+    const access = checkAccess({
+      baseUrl: "/api/sales",
+      path: "/sale-1/receipt",
+      method: "GET",
+      user: { role: "employee", permissions: [permission] },
+    });
+    assert.equal(access.nextCalled, true, `${permission} staff should retrieve receipts`);
+  }
+});
+
+test("customer collection receipt routes require sales or operations permission", () => {
+  for (const path of ["/customer-receipts", "/customer-receipts/receipt-1"]) {
+    const operations = checkAccess({
+      baseUrl: "/api/sales",
+      path,
+      method: "GET",
+      user: { role: "employee", permissions: ["operations"] },
+    });
+    const sales = checkAccess({
+      baseUrl: "/api/sales",
+      path,
+      method: "GET",
+      user: { role: "employee", permissions: ["sales"] },
+    });
+    const pos = checkAccess({
+      baseUrl: "/api/sales",
+      path,
+      method: "GET",
+      user: { role: "employee", permissions: ["pos"] },
+    });
+    assert.equal(operations.nextCalled, true);
+    assert.equal(sales.nextCalled, true);
+    assert.equal(pos.nextCalled, false);
+  }
+});
+
+test("manual customer credit routes require operations permission", () => {
+  const operations = checkAccess({
+    baseUrl: "/api/customer-credit",
+    path: "/",
+    method: "GET",
+    user: { role: "employee", permissions: ["operations"] },
+  });
+  const sales = checkAccess({
+    baseUrl: "/api/customer-credit",
+    path: "/events",
+    method: "GET",
+    user: { role: "employee", permissions: ["sales"] },
+  });
+  assert.equal(operations.nextCalled, true);
+  assert.equal(sales.nextCalled, false);
+  assert.equal(sales.res.statusCode, 403);
+});
+
+test("manual M-Pesa reconciliation requires Payments access", () => {
+  const request = (permission) => checkAccess({
+    baseUrl: "/api/payments",
+    path: "/intents/intent-1/reconcile",
+    method: "POST",
+    user: { role: "employee", permissions: [permission] },
+  });
+  assert.equal(request("payments").nextCalled, true);
+  assert.equal(request("pos").res.statusCode, 403);
+});
+
 test("staff with store-page access can read business type but cannot change settings", () => {
   const readBusinessType = checkAccess({
     baseUrl: "/api/settings",

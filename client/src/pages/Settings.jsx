@@ -17,7 +17,8 @@ import ToggleSwitch from "../components/ToggleSwitch";
 import Toast from "../components/Toast";
 import AdminDatabaseSetupCard from "../components/AdminDatabaseSetupCard";
 
-import { api } from "../utils/api";
+import { api, clearAuthTokens } from "../utils/api";
+import { clearOfflineScannerGrant } from "../services/scanner/offlineScannerSession";
 import { useBusiness } from "../context/BusinessContext";
 import { BUSINESS_TYPES } from "../utils/businessTypes";
 
@@ -48,6 +49,14 @@ const Settings = () => {
     address: "",
     phone: "",
     email: "",
+    logoUrl: "",
+    registrationNumber: "",
+    taxIdentificationNumber: "",
+    taxPin: "",
+    receiptFooter: "",
+    returnPolicy: "",
+    thankYouMessage: "",
+    receiptWidth: "58mm",
   });
 
 const PAYMENT_PROVIDER_FIELDS = {
@@ -102,7 +111,7 @@ const fieldLabels = {
   useEffect(() => {
     if (isAdmin) {
       getBusinessInfo()
-        .then(setBusinessInfo)
+        .then((info) => setBusinessInfo((current) => ({ ...current, ...info })))
         .catch(() =>
           setToast({
             message: "Failed to load business info",
@@ -193,10 +202,12 @@ const fieldLabels = {
   const handleBusinessUpdate = async (e) => {
     e.preventDefault();
     try {
-      await updateBusinessInfo(businessInfo);
+      const result = await updateBusinessInfo(businessInfo);
       setToast({
-        message: "Business info updated",
-        type: "success",
+        message: result.syncPending
+          ? "Business details are saved on this device and will sync when the server is available"
+          : "Business info updated",
+        type: result.syncPending ? "warning" : "success",
       });
       setShowBusinessModal(false);
     } catch {
@@ -224,8 +235,9 @@ const fieldLabels = {
   /* ================================
      LOGOUT
   ================================= */
-  const handleLogout = () => {
-    localStorage.removeItem("token");
+  const handleLogout = async () => {
+    await clearAuthTokens();
+    await clearOfflineScannerGrant();
     window.location.href = "/login";
   };
 
@@ -241,14 +253,17 @@ const fieldLabels = {
           <Palette /> Appearance
         </h2>
 
-        <select
-          value={darkMode ? "dark" : "light"}
-          onChange={(e) => setDarkMode(e.target.value === "dark")}
-          className="input"
-        >
-          <option value="light">Light</option>
-          <option value="dark">Dark</option>
-        </select>
+        <label className="block space-y-1 text-sm font-medium">
+          <span>Color Theme</span>
+          <select
+            value={darkMode ? "dark" : "light"}
+            onChange={(e) => setDarkMode(e.target.value === "dark")}
+            className="input"
+          >
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
       </div>
 
       {/* ===== NOTIFICATIONS ===== */}
@@ -446,39 +461,51 @@ const fieldLabels = {
         title="Change Password"
       >
         <form onSubmit={handlePasswordChange} className="space-y-4">
-          <input
-            type="password"
-            placeholder="Current password"
-            value={passwords.currentPassword}
-            onChange={(e) =>
-              setPasswords({ ...passwords, currentPassword: e.target.value })
-            }
-            className="input"
-            required
-          />
-          <input
-            type="password"
-            placeholder="New password"
-            value={passwords.newPassword}
-            onChange={(e) =>
-              setPasswords({ ...passwords, newPassword: e.target.value })
-            }
-            className="input"
-            required
-          />
-          <input
-            type="password"
-            placeholder="Confirm new password"
-            value={passwords.confirmPassword}
-            onChange={(e) =>
-              setPasswords({
-                ...passwords,
-                confirmPassword: e.target.value,
-              })
-            }
-            className="input"
-            required
-          />
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Current Password</span>
+            <input
+              type="password"
+              autoComplete="current-password"
+              placeholder="Enter your current password"
+              value={passwords.currentPassword}
+              onChange={(e) =>
+                setPasswords({ ...passwords, currentPassword: e.target.value })
+              }
+              className="input"
+              required
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>New Password</span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              placeholder="Choose a new password"
+              value={passwords.newPassword}
+              onChange={(e) =>
+                setPasswords({ ...passwords, newPassword: e.target.value })
+              }
+              className="input"
+              required
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Confirm New Password</span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              placeholder="Enter the new password again"
+              value={passwords.confirmPassword}
+              onChange={(e) =>
+                setPasswords({
+                  ...passwords,
+                  confirmPassword: e.target.value,
+                })
+              }
+              className="input"
+              required
+            />
+          </label>
           <button className="btn-primary w-full">Save</button>
         </form>
       </Modal>
@@ -490,38 +517,154 @@ const fieldLabels = {
         title="Edit Business Info"
       >
         <form onSubmit={handleBusinessUpdate} className="space-y-4">
-          <input
-            className="input"
-            placeholder="Business Name"
-            value={businessInfo.name}
-            onChange={(e) =>
-              setBusinessInfo({ ...businessInfo, name: e.target.value })
-            }
-          />
-          <input
-            className="input"
-            placeholder="Address"
-            value={businessInfo.address}
-            onChange={(e) =>
-              setBusinessInfo({ ...businessInfo, address: e.target.value })
-            }
-          />
-          <input
-            className="input"
-            placeholder="Phone"
-            value={businessInfo.phone}
-            onChange={(e) =>
-              setBusinessInfo({ ...businessInfo, phone: e.target.value })
-            }
-          />
-          <input
-            className="input"
-            placeholder="Email"
-            value={businessInfo.email}
-            onChange={(e) =>
-              setBusinessInfo({ ...businessInfo, email: e.target.value })
-            }
-          />
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Business Name</span>
+            <input
+              className="input"
+              placeholder="Enter your business name"
+              value={businessInfo.name}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, name: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Business Address</span>
+            <input
+              className="input"
+              placeholder="Enter your business address"
+              value={businessInfo.address}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, address: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Business Phone</span>
+            <input
+              className="input"
+              placeholder="Enter your business phone number"
+              value={businessInfo.phone}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, phone: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Business Email</span>
+            <input
+              className="input"
+              placeholder="Enter your business email address"
+              value={businessInfo.email}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, email: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Business Logo URL</span>
+            <input
+              className="input"
+              type="url"
+              placeholder="Paste an HTTPS link to your business logo"
+              value={businessInfo.logoUrl}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, logoUrl: e.target.value })
+              }
+            />
+          </label>
+          {businessInfo.logoUrl && (
+            <img
+              src={businessInfo.logoUrl}
+              alt="Business logo preview"
+              className="max-h-20 max-w-40 object-contain"
+            />
+          )}
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Business Registration Number</span>
+            <input
+              className="input"
+              placeholder="Enter registration number if applicable"
+              value={businessInfo.registrationNumber}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, registrationNumber: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Tax Identification Number</span>
+            <input
+              className="input"
+              placeholder="Enter tax identification number if applicable"
+              value={businessInfo.taxIdentificationNumber}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, taxIdentificationNumber: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Tax PIN</span>
+            <input
+              className="input"
+              placeholder="Enter tax PIN if applicable"
+              value={businessInfo.taxPin}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, taxPin: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Receipt Footer</span>
+            <textarea
+              className="input min-h-20"
+              placeholder="Optional message printed at the bottom of receipts"
+              maxLength={500}
+              value={businessInfo.receiptFooter}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, receiptFooter: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Return Policy</span>
+            <textarea
+              className="input min-h-20"
+              placeholder="Optional return or exchange policy"
+              maxLength={500}
+              value={businessInfo.returnPolicy}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, returnPolicy: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Thank-you Message</span>
+            <input
+              className="input"
+              placeholder="e.g. Thank you for shopping with us"
+              maxLength={200}
+              value={businessInfo.thankYouMessage}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, thankYouMessage: e.target.value })
+              }
+            />
+          </label>
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Receipt Paper Width</span>
+            <select
+              className="input"
+              value={businessInfo.receiptWidth}
+              onChange={(e) =>
+                setBusinessInfo({ ...businessInfo, receiptWidth: e.target.value })
+              }
+            >
+              <option value="58mm">58 mm</option>
+              <option value="80mm">80 mm</option>
+            </select>
+            <span className="text-xs font-normal text-slate-500">
+              Controls the width of receipt preview and browser/PDF print layout.
+            </span>
+          </label>
           <button className="btn-primary w-full">Save</button>
         </form>
       </Modal>

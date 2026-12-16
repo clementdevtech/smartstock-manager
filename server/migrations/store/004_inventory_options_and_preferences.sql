@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS smartstock_store_preferences (
   admin_id TEXT NOT NULL,
   store_id TEXT NOT NULL,
   business_type TEXT NOT NULL DEFAULT 'retail'
-    CHECK (business_type IN ('retail', 'pharmacy', 'restaurant', 'wholesale', 'electronics', 'hardware')),
+    CHECK (business_type IN ('retail', 'pharmacy', 'restaurant', 'hotel', 'wholesale', 'electronics', 'hardware')),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (admin_id, store_id)
 );

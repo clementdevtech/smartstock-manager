@@ -41,6 +41,17 @@ function createPaymentController(service = createPaymentService()) {
       res.json(result);
     }),
 
+    reconcileMpesaIntent: asyncRoute(async (req, res) => {
+      const result = await service.resolveManualMpesa({
+        user: req.user,
+        intentId: req.params.intentId,
+        receiptCode: req.body && req.body.receiptCode,
+        amount: req.body && req.body.amount,
+        paymentSource: req.body && req.body.paymentSource,
+      });
+      res.json(result);
+    }),
+
     getPaymentStatus: asyncRoute(async (req, res) => {
       const result = await service.getPaymentStatus({
         user: req.user,

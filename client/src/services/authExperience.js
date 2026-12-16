@@ -1,4 +1,4 @@
-import { api, API_BASE } from "../utils/api";
+import { api, API_BASE, getAuthToken } from "../utils/api";
 
 export const getPublicAuthExperience = () =>
   api("/api/public/auth-experience", "GET");
@@ -22,7 +22,7 @@ export const removeAuthExperienceMedia = () =>
   requestMedia("/api/super-admin/auth-experience/media", { method: "DELETE" });
 
 async function requestMedia(path, options) {
-  const token = localStorage.getItem("token") || sessionStorage.getItem("token");
+  const token = await getAuthToken();
   let response;
   try {
     response = await fetch(`${API_BASE}${path}`, {

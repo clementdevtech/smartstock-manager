@@ -103,8 +103,8 @@ export default function AdminAnalytics({ storeId }) {
         </div>
       </div>
       {currencies.length > 1 && (
-        <label className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="font-medium">Chart currency</span>
+        <label className="block space-y-1 text-sm">
+          <span className="block font-medium">Chart Currency</span>
           <select
             value={selectedCurrency}
             onChange={(event) => setSelectedCurrency(event.target.value)}
@@ -119,12 +119,17 @@ export default function AdminAnalytics({ storeId }) {
       {!loading && !error && rows.length === 0 && (
         <p className="text-sm text-slate-500">No financial activity recorded for this month.</p>
       )}
+      {!loading && !error && rows.length > 0 && (
+        <p className="text-xs text-amber-700 dark:text-amber-300">
+          These are operational indicators, not reconciled financial statements.
+        </p>
+      )}
       {rows.map((row) => (
         <div key={row.currency} className="grid gap-3 border-t border-slate-100 pt-4 dark:border-slate-800 sm:grid-cols-2 xl:grid-cols-6">
           <div><p className="text-xs text-slate-500">Revenue · {row.currency}</p><p className="mt-1 font-bold">{currencyAmount(row.currency, row.revenue)}</p></div>
           <div><p className="text-xs text-slate-500">Collected</p><p className="mt-1 font-bold">{currencyAmount(row.currency, row.collected)}</p></div>
           <div><p className="text-xs text-slate-500">Cash flow</p><p className={`mt-1 font-bold ${row.cashFlow < 0 ? "text-rose-600" : "text-emerald-700 dark:text-emerald-300"}`}>{currencyAmount(row.currency, row.cashFlow)}</p><p className="text-[10px] text-slate-500">Collected minus paid expenses and supplier payments</p></div>
-          <div><p className="text-xs text-slate-500">Net profit</p><p className={`mt-1 font-bold ${row.netProfit < 0 ? "text-rose-600" : "text-emerald-700 dark:text-emerald-300"}`}>{currencyAmount(row.currency, row.netProfit)}</p></div>
+          <div><p className="text-xs text-slate-500">Operating profit indicator</p><p className={`mt-1 font-bold ${row.netProfit < 0 ? "text-rose-600" : "text-emerald-700 dark:text-emerald-300"}`}>{currencyAmount(row.currency, row.netProfit)}</p></div>
           <div><p className="text-xs text-slate-500">Receivables</p><p className="mt-1 font-bold">{currencyAmount(row.currency, row.receivables)}</p></div>
           <div><p className="text-xs text-slate-500">Transactions</p><p className="mt-1 font-bold">{Number(row.transactions || 0).toLocaleString()}</p></div>
         </div>

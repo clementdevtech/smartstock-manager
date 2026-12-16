@@ -5,17 +5,21 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "predev": "node scripts/prepare-scanner-assets.mjs",
+    "build": "node scripts/prepare-scanner-assets.mjs && vite build",
     "preview": "vite preview",
-    "test": "node --test src/utils/pos.test.js src/utils/businessTypes.test.js src/utils/inventory.test.js src/utils/mobileAppDownload.test.js src/utils/androidAppUpdate.test.js",
+    "test": "node --test src/utils/pos.test.js src/utils/businessTypes.test.js src/utils/inventory.test.js src/utils/inventoryScanner.test.js src/utils/cameraCapabilities.test.js src/utils/mobileAppDownload.test.js src/utils/androidAppUpdate.test.js src/services/scanner/cameraService.test.js src/services/scanner/barcodeService.test.js src/services/scanner/ocrService.test.js src/services/scanner/objectRecognitionService.test.js src/services/scanner/ollamaService.test.js src/services/scanner/offlineShell.test.js src/services/scanner/translationService.test.js src/services/scanner/visualSearchService.test.js src/services/scanner/scanHistoryService.test.js src/services/scanner/offlineScannerSession.test.js src/services/scanner/mediapipeObjectDetector.test.js",
     "lint": "eslint . --ext .js,.jsx,.ts,.tsx"
   },
   "dependencies": {
     "@capacitor/core": "^7.6.11",
+    "@huggingface/transformers": "^4.3.2",
+    "@mediapipe/tasks-vision": "^1.4.0",
     "@radix-ui/react-label": "^2.1.8",
     "@radix-ui/react-slot": "^1.2.4",
     "@radix-ui/react-toast": "^1.2.15",
     "@reduxjs/toolkit": "^2.2.3",
+    "@techstark/opencv-js": "^5.0.0-release.1",
     "@tensorflow-models/coco-ssd": "^2.2.3",
     "@tensorflow-models/mobilenet": "^2.1.1",
     "@tensorflow/tfjs": "^4.22.0",
@@ -42,7 +46,8 @@
     "recharts": "^3.3.0",
     "tailwind-merge": "^3.4.0",
     "tailwindcss": "^3.4.14",
-    "tailwindcss-animate": "^1.0.7"
+    "tailwindcss-animate": "^1.0.7",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
@@ -52,6 +57,7 @@
     "autoprefixer": "^10.4.20",
     "eslint": "^9.12.0",
     "eslint-plugin-react": "^7.37.0",
+    "fake-indexeddb": "^6.2.9",
     "globals": "^16.5.0",
     "postcss": "^8.4.47",
     "vite": "^6.0.0"

@@ -10,6 +10,7 @@ import Toast from "../components/Toast";
 import Card from "../components/Card";
 import Modal from "../components/Modal";
 import { api } from "../utils/api";
+import ReceiptActions from "../components/ReceiptActions";
 
 const Sales = () => {
   const [items, setItems] = useState([]);
@@ -212,12 +213,13 @@ const Sales = () => {
               <th className="p-3">Items</th>
               <th className="p-3">Total</th>
               <th className="p-3">Date</th>
+              <th className="p-3">Receipt</th>
             </tr>
           </thead>
           <tbody>
             {sales.length === 0 ? (
               <tr>
-                <td colSpan="4" className="text-center py-6 text-gray-500">
+                <td colSpan="5" className="text-center py-6 text-gray-500">
                   <AlertCircle className="inline mr-2" />
                   No sales yet
                 </td>
@@ -233,6 +235,9 @@ const Sales = () => {
                   <td className="p-3">
                     {new Date(s.createdAt).toLocaleDateString()}
                   </td>
+                  <td className="p-3">
+                    <ReceiptActions identifier={s.saleId || s.receiptNo || s.id} />
+                  </td>
                 </tr>
               ))
             )}
@@ -247,43 +252,55 @@ const Sales = () => {
         title="New Sale"
       >
         <div className="space-y-4">
-          <input
-            placeholder="Customer name"
-            value={customer}
-            onChange={(e) => setCustomer(e.target.value)}
-            className="w-full p-2 border rounded"
-          />
-
-          <div className="flex items-center gap-2">
-            <Search size={16} />
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Customer Name</span>
             <input
-              placeholder="Search item"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Enter customer name (optional)"
+              value={customer}
+              onChange={(e) => setCustomer(e.target.value)}
               className="w-full p-2 border rounded"
             />
-          </div>
+          </label>
 
-          <select
-            value={selectedItem}
-            onChange={(e) => setSelectedItem(e.target.value)}
-            className="w-full p-2 border rounded"
-          >
-            <option value="">Select item</option>
-            {filteredItems.map((i) => (
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Find an Item</span>
+            <span className="flex items-center gap-2">
+              <Search size={16} aria-hidden="true" />
+              <input
+                placeholder="Search by item name"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full p-2 border rounded"
+              />
+            </span>
+          </label>
+
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Item</span>
+            <select
+              value={selectedItem}
+              onChange={(e) => setSelectedItem(e.target.value)}
+              className="w-full p-2 border rounded"
+            >
+              <option value="">Choose an item</option>
+              {filteredItems.map((i) => (
                 <option key={i.id} value={i.id}>
-                {i.name} — ksh{i.retailPrice ?? i.retail_price} ({i.quantity ?? i.stock})
-              </option>
-            ))}
-          </select>
+                  {i.name} — ksh{i.retailPrice ?? i.retail_price} ({i.quantity ?? i.stock})
+                </option>
+              ))}
+            </select>
+          </label>
 
-          <input
-            type="number"
-            min="1"
-            value={quantity}
-            onChange={(e) => setQuantity(Number(e.target.value))}
-            className="w-full p-2 border rounded"
-          />
+          <label className="block space-y-1 text-sm font-medium">
+            <span>Quantity</span>
+            <input
+              type="number"
+              min="1"
+              value={quantity}
+              onChange={(e) => setQuantity(Number(e.target.value))}
+              className="w-full p-2 border rounded"
+            />
+          </label>
 
           <button
             onClick={addToCart}
@@ -303,15 +320,18 @@ const Sales = () => {
                     <p className="font-medium">
                       {c.name}
                     </p>
-                    <input
-                      type="number"
-                      min="1"
-                      value={c.quantity}
-                      onChange={(e) =>
-                        updateQuantity(c.id, e.target.value)
-                      }
-                      className="w-20 p-1 border rounded mt-1"
-                    />
+                    <label className="mt-1 block space-y-1 text-xs">
+                      <span>Quantity for {c.name}</span>
+                      <input
+                        type="number"
+                        min="1"
+                        value={c.quantity}
+                        onChange={(e) =>
+                          updateQuantity(c.id, e.target.value)
+                        }
+                        className="w-20 p-1 border rounded"
+                      />
+                    </label>
                   </div>
 
                   <button

@@ -66,6 +66,7 @@ export default function Payments() {
   const [notice, setNotice] = useState("");
   const [statementRows, setStatementRows] = useState([]);
   const [reconciliationError, setReconciliationError] = useState("");
+  const [mpesaDetails, setMpesaDetails] = useState({});
 
   const loadIntents = useCallback(async () => {
     setLoading(true);
@@ -139,6 +140,36 @@ export default function Payments() {
     }
   };
 
+  const reconcileMpesaPayment = async (intent) => {
+    const details = mpesaDetails[intent.intentId] || {};
+    const receiptCode = String(details.receiptCode || "").trim();
+    const paymentSource = String(details.paymentSource || "").trim();
+    if (!receiptCode || !paymentSource || !details.amount) {
+      setError("Enter the M-Pesa receipt code, amount received, and Paybill or Till.");
+      return;
+    }
+    setConfirming(intent.intentId);
+    setError("");
+    setNotice("");
+    try {
+      await api(
+        `/api/payments/intents/${encodeURIComponent(intent.intentId)}/reconcile`,
+        "POST",
+        {
+          receiptCode,
+          amount: Number(details.amount),
+          paymentSource,
+        }
+      );
+      setNotice(`Sale ${intent.saleId} was manually reconciled. The receipt code was recorded for audit; it was not verified automatically by Safaricom.`);
+      await loadIntents();
+    } catch (reconcileError) {
+      setError(reconcileError.message || "M-Pesa reconciliation failed");
+    } finally {
+      setConfirming("");
+    }
+  };
+
   const importStatement = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -188,7 +219,7 @@ export default function Payments() {
               Payment review
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-300">
-              Review provider confirmations and manually verify external terminal receipts before marking a sale paid.
+              Review provider confirmations and reconcile externally verified payments before marking a sale paid.
             </p>
           </div>
         </div>
@@ -201,7 +232,7 @@ export default function Payments() {
         <div>
           <h2 className="font-bold">Bank statement reconciliation</h2>
           <p className="mt-1 text-xs text-slate-500">
-            Import a CSV export. A row is eligible only when its reference, amount, and currency exactly match a pending terminal payment; a manager still confirms settlement.
+            Import a CSV export. A row is eligible only when its reference, amount, and currency exactly match a pending terminal payment; an authorized user still confirms settlement.
           </p>
         </div>
         <label className="inline-flex cursor-pointer items-center rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
@@ -246,7 +277,7 @@ export default function Payments() {
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div>
             <h2 className="font-bold">Pending payments</h2>
-            <p className="mt-1 text-xs text-slate-500">A provider callback or manager action is required to settle each sale.</p>
+            <p className="mt-1 text-xs text-slate-500">Provider confirmation or an authorized manual review is required to settle each sale.</p>
           </div>
           <button
             type="button"
@@ -292,16 +323,19 @@ export default function Payments() {
                 <div className="flex flex-col gap-2 sm:flex-row lg:justify-end">
                   {intent.provider === "terminal" ? (
                     <>
-                      <input
-                        aria-label={`Terminal reference for ${intent.saleId}`}
-                        value={references[intent.intentId] || ""}
-                        onChange={(event) => setReferences((current) => ({
-                          ...current,
-                          [intent.intentId]: event.target.value,
-                        }))}
-                        maxLength={120}
-                        className="min-w-52 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
-                      />
+                      <label className="block space-y-1 text-xs font-medium">
+                        <span>Terminal Reference for Sale {intent.saleId}</span>
+                        <input
+                          value={references[intent.intentId] || ""}
+                          onChange={(event) => setReferences((current) => ({
+                            ...current,
+                            [intent.intentId]: event.target.value,
+                          }))}
+                          maxLength={120}
+                          placeholder="Enter terminal receipt or bank reference"
+                          className="min-w-52 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                        />
+                      </label>
                       <button
                         type="button"
                         onClick={() => confirmTerminalPayment(intent)}
@@ -311,6 +345,86 @@ export default function Payments() {
                         {confirming === intent.intentId ? "Confirming…" : "Confirm payment"}
                       </button>
                     </>
+                  ) : intent.provider === "mpesa" ? (
+                    <div className="space-y-3 sm:col-span-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => refreshIntent(intent)}
+                          disabled={confirming === intent.intentId}
+                          className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                        >
+                          Check provider status
+                        </button>
+                        <span className="text-xs text-slate-500">
+                          Use this if payment was made to another Paybill or Till, or provider confirmation is missing.
+                        </span>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <label className="space-y-1 text-xs font-medium">
+                          <span>M-Pesa receipt code</span>
+                          <input
+                            value={mpesaDetails[intent.intentId]?.receiptCode || ""}
+                            onChange={(event) => setMpesaDetails((current) => ({
+                              ...current,
+                              [intent.intentId]: {
+                                ...current[intent.intentId],
+                                receiptCode: event.target.value,
+                              },
+                            }))}
+                            maxLength={32}
+                            placeholder="e.g. QJK7..."
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm uppercase dark:border-slate-700 dark:bg-slate-950"
+                          />
+                        </label>
+                        <label className="space-y-1 text-xs font-medium">
+                          <span>Amount received ({intent.currency})</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={mpesaDetails[intent.intentId]?.amount ?? intent.amount}
+                            onChange={(event) => setMpesaDetails((current) => ({
+                              ...current,
+                              [intent.intentId]: {
+                                ...current[intent.intentId],
+                                amount: event.target.value,
+                              },
+                            }))}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                          />
+                        </label>
+                        <label className="space-y-1 text-xs font-medium">
+                          <span>Paybill or Till used</span>
+                          <input
+                            value={mpesaDetails[intent.intentId]?.paymentSource || ""}
+                            onChange={(event) => setMpesaDetails((current) => ({
+                              ...current,
+                              [intent.intentId]: {
+                                ...current[intent.intentId],
+                                paymentSource: event.target.value,
+                              },
+                            }))}
+                            maxLength={160}
+                            placeholder="Business number / Till"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                        <p className="text-xs text-amber-700 dark:text-amber-300">
+                          Verify the transaction in your M-Pesa statement or confirmation message first. This action records staff verification; it does not contact Safaricom.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => reconcileMpesaPayment(intent)}
+                          disabled={confirming === intent.intentId}
+                          className="shrink-0 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {confirming === intent.intentId ? "Resolving…" : "Record verified payment"}
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <button
                       type="button"

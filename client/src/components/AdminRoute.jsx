@@ -1,9 +1,10 @@
 import { useContext } from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { AuthContext } from "../context/AuthContext";
 
 export default function AdminRoute({ children, permission }) {
-  const { user, loading } = useContext(AuthContext);
+  const { user, loading, offlineScannerOnly } = useContext(AuthContext);
+  const location = useLocation();
 
   // Wait until auth state is restored
   if (loading) {
@@ -17,6 +18,9 @@ export default function AdminRoute({ children, permission }) {
   // Not logged in
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+  if (offlineScannerOnly && !["/inventory", "/pos"].includes(location.pathname)) {
+    return <Navigate to="/inventory" replace />;
   }
 
   const role = user.role?.toLowerCase();

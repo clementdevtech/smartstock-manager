@@ -8,8 +8,11 @@ const STAFF_PAGE_IDS = [
   "payments",
   "customers",
   "reports",
+  "resources",
   "activity",
 ];
+const { RESOURCE_PERMISSION_IDS } = require("./resourcePermissions");
+const STAFF_PERMISSION_IDS = new Set([...STAFF_PAGE_IDS, ...RESOURCE_PERMISSION_IDS]);
 
 function parsePermissions(value) {
   const permissions = typeof value === "string"
@@ -17,11 +20,11 @@ function parsePermissions(value) {
     : value || [];
   if (
     !Array.isArray(permissions) ||
-    permissions.some((permission) => !STAFF_PAGE_IDS.includes(permission))
+    permissions.some((permission) => !STAFF_PERMISSION_IDS.has(permission))
   ) {
-    throw new Error("Stored staff page permissions are invalid");
+    throw new Error("Stored staff permissions are invalid");
   }
   return [...new Set(permissions)];
 }
 
-module.exports = { STAFF_ROLES, STAFF_PAGE_IDS, parsePermissions };
+module.exports = { STAFF_ROLES, STAFF_PAGE_IDS, STAFF_PERMISSION_IDS, parsePermissions };

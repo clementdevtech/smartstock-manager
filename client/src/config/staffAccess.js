@@ -7,6 +7,7 @@ export const STAFF_PAGES = [
   { id: "payments", label: "Payments", path: "/payments" },
   { id: "customers", label: "Customers", path: "/customers" },
   { id: "reports", label: "Reports", path: "/reports" },
+  { id: "resources", label: "Resource Centre", path: "/resource-centre" },
   { id: "activity", label: "Activity log", path: "/activity" },
 ];
 

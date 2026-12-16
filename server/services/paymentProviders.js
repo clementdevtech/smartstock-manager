@@ -121,6 +121,13 @@ function formatMpesaTimestamp(date = new Date()) {
   return `${parts.get("year")}${parts.get("month")}${parts.get("day")}${parts.get("hour")}${parts.get("minute")}${parts.get("second")}`;
 }
 
+function normalizeMpesaPhoneNumber(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (/^0[17]\d{8}$/.test(digits)) return `254${digits.slice(1)}`;
+  if (/^254[17]\d{8}$/.test(digits)) return digits;
+  throw new TypeError("phoneNumber must be a valid Kenyan mobile number");
+}
+
 async function createMpesaStkPush({
   config = {},
   phoneNumber,
@@ -135,7 +142,7 @@ async function createMpesaStkPush({
   const consumerSecret = requireValue(config.consumerSecret, "config.consumerSecret");
   const shortcode = requireValue(config.shortcode, "config.shortcode");
   const passkey = requireValue(config.passkey, "config.passkey");
-  requireValue(phoneNumber, "phoneNumber");
+  const normalizedPhoneNumber = normalizeMpesaPhoneNumber(phoneNumber);
   requireValue(amount, "amount");
   if (!Number.isSafeInteger(Number(amount)) || Number(amount) <= 0) {
     throw new TypeError("amount must be a positive integer");
@@ -167,9 +174,9 @@ async function createMpesaStkPush({
       Timestamp: timestamp,
       TransactionType: "CustomerPayBillOnline",
       Amount: amount,
-      PartyA: phoneNumber,
+      PartyA: normalizedPhoneNumber,
       PartyB: shortcode,
-      PhoneNumber: phoneNumber,
+      PhoneNumber: normalizedPhoneNumber,
       CallBackURL: callbackUrl,
       AccountReference: accountReference,
       TransactionDesc: transactionDescription,

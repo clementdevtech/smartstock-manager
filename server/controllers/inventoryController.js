@@ -162,7 +162,7 @@ const getItems = asyncHandler(async (req, res) => {
         stock_unit, selling_unit, units_per_package, package_unit,
         min_sale_qty, sale_step, batch_number, expiry_date, storage_location,
         supplier, adminId, storeId, syncStatus
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced')`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         String(remote.id), remote.sku, remote.barcode || null, remote.name,
         remote.category || "other", Number(remote.cost_price ?? remote.wholesale_price ?? 0),
@@ -174,7 +174,7 @@ const getItems = asyncHandler(async (req, res) => {
         remote.batch_number || null, remote.expiry_date || null,
         remote.storage_location || null,
         typeof remote.supplier === "string" ? remote.supplier : JSON.stringify(remote.supplier || {}),
-        adminId, storeId,
+        adminId, storeId, "synced",
       ]
     );
   }
@@ -246,6 +246,7 @@ const getItemByBarcode = asyncHandler(async (req, res) => {
     [req.params.sku, req.params.sku, adminId, storeId]
   );
 
+  if (!item) return res.status(404).json({ message: "Item not found" });
   res.json(item);
 });
 
@@ -488,10 +489,10 @@ const createStockMovement = asyncHandler(async (req, res) => {
   const { itemId, movementType } = req.body;
   const amount = Number(req.body.quantity);
   const movementId = req.body.movementId || crypto.randomUUID();
-  const allowedTypes = ["receive", "adjustment", "damage", "return"];
+  const allowedTypes = ["receive", "adjustment", "count", "damage", "return"];
 
   if (!itemId || !allowedTypes.includes(movementType) || !Number.isFinite(amount) ||
-      (movementType === "adjustment" ? amount === 0 : amount <= 0)) {
+      (movementType === "count" ? amount < 0 : movementType === "adjustment" ? amount === 0 : amount <= 0)) {
     res.status(400);
     throw new Error("Provide an item, a valid movement type, and a positive quantity");
   }
@@ -542,7 +543,11 @@ const createStockMovement = asyncHandler(async (req, res) => {
     throw new Error("Item not found in this store");
   }
 
-  const delta = movementType === "damage" ? -amount : amount;
+  const delta = movementType === "damage"
+    ? -amount
+    : movementType === "count"
+      ? null
+      : amount;
   const unitCost = req.body.unitCost == null ? null : Number(req.body.unitCost);
   if (movementType === "receive" && unitCost != null && (!Number.isFinite(unitCost) || unitCost < 0)) {
     res.status(400);
@@ -556,7 +561,9 @@ const createStockMovement = asyncHandler(async (req, res) => {
     if (duplicate) return;
 
     const oldQuantity = Number(item.quantity);
-    const newQuantity = oldQuantity + delta;
+    const newQuantity = movementType === "count"
+      ? amount
+      : oldQuantity + delta;
     if (newQuantity < 0) {
       res.status(409);
       throw new Error("Stock adjustment cannot make inventory negative");
@@ -574,17 +581,28 @@ const createStockMovement = asyncHandler(async (req, res) => {
     );
     if (changed.changes !== 1) throw new Error("Inventory changed; reload and retry");
 
+    const movementQuantity = movementType === "count"
+      ? newQuantity - oldQuantity
+      : delta;
     sqlite.run(
       `INSERT INTO stock_movements (movementId, itemId, movementType, quantity,
         unitCost, supplierName, adminId, storeId, createdBy, notes)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [movementId, item.id, movementType, delta, unitCost,
+      [movementId, item.id, movementType, movementQuantity, unitCost,
         req.body.supplierName || null, adminId, storeId, req.user.id,
         req.body.notes || null]
     );
   });
 
-  res.status(201).json({ success: true, movementId, quantity: Number(item.quantity) + delta });
+  const finalQuantity = await sqlite.get(
+    `SELECT quantity FROM local_items WHERE id = ? AND adminId = ? AND storeId = ?`,
+    [item.id, adminId, storeId],
+  );
+  res.status(201).json({
+    success: true,
+    movementId,
+    quantity: Number(finalQuantity?.quantity ?? item.quantity),
+  });
 });
 
 const getStockMovements = asyncHandler(async (req, res) => {

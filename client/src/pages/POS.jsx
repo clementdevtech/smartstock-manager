@@ -21,6 +21,7 @@ import Toast from "../components/Toast";
 import { useReactToPrint } from "react-to-print";
 import { api } from "../utils/api";
 import CameraScanner from "../components/CameraScanner";
+import ReceiptDocument from "../components/ReceiptDocument";
 import {
   acceptCameraBarcode,
   addCartItem as addPosCartItem,
@@ -81,6 +82,25 @@ const POS = () => {
     currentUser.adminId || currentUser.id,
     storeId,
   );
+
+  const updateReceiptPayment = (current, updates) => {
+    if (!current) return current;
+    return {
+      ...current,
+      ...updates,
+      ...(current.snapshot
+        ? {
+            snapshot: {
+              ...current.snapshot,
+              payment: {
+                ...current.snapshot.payment,
+                status: updates.paymentStatus || current.snapshot.payment?.status,
+              },
+            },
+          }
+        : {}),
+    };
+  };
 
   /* =====================================================
      FETCH INVENTORY
@@ -345,6 +365,7 @@ const handleCheckout = async () => {
     taxRate: Number(taxRate) / 100,
     currency: "KES",
     paymentMethod: paymentType,
+    cashReceived: paymentType === "cash" ? cashReceived : undefined,
     amountPaid: needsProviderCheckout || needsManualConfirmation
       ? 0
       : Math.min(cashReceived, totals.total),
@@ -373,6 +394,7 @@ const handleCheckout = async () => {
       providerReference: null,
       providerTransactionId: null,
       createdAt: result.createdAt || result.created_at || new Date().toISOString(),
+      snapshot: result.receiptSnapshot || null,
     });
 
     if (saleSavedForPayment) {
@@ -400,11 +422,10 @@ const handleCheckout = async () => {
         : await api("/api/payments/checkout", "POST", paymentRequest);
       setPendingPayment({ ...payment, request: paymentRequest });
       setReceiptData((current) => current && current.saleId === payment.saleId
-        ? {
-            ...current,
+        ? updateReceiptPayment(current, {
             providerReference: payment.providerReference || null,
             providerTransactionId: payment.providerTransactionId || null,
-          }
+          })
         : current);
       cartRef.current = [];
       setCart([]);
@@ -491,12 +512,11 @@ const handleCheckout = async () => {
         setPendingPayment(null);
         setCheckoutLocked(false);
         setReceiptData((current) => current && current.saleId === updated.saleId
-          ? {
-              ...current,
+          ? updateReceiptPayment(current, {
               paymentStatus: "paid",
               providerReference: updated.providerReference || current.providerReference,
               providerTransactionId: updated.providerTransactionId || current.providerTransactionId,
-            }
+            })
           : current);
         setToast({ message: "Payment confirmed by the provider", type: "success" });
         fetchItems();
@@ -532,12 +552,11 @@ const handleCheckout = async () => {
           setPendingPayment((current) => current?.intentId === intentId ? null : current);
           setCheckoutLocked(false);
           setReceiptData((current) => current && current.saleId === updated.saleId
-            ? {
-                ...current,
+            ? updateReceiptPayment(current, {
                 paymentStatus: "paid",
                 providerReference: updated.providerReference || current.providerReference,
                 providerTransactionId: updated.providerTransactionId || current.providerTransactionId,
-              }
+              })
             : current);
           setToast({ message: "Payment confirmed by the provider", type: "success" });
           fetchItems();
@@ -568,12 +587,11 @@ const handleCheckout = async () => {
         : await api("/api/payments/checkout", "POST", request);
       setPendingPayment({ ...payment, request });
       setReceiptData((current) => current && current.saleId === payment.saleId
-        ? {
-            ...current,
+        ? updateReceiptPayment(current, {
             paymentStatus: "pending",
             providerReference: payment.providerReference || current.providerReference,
             providerTransactionId: payment.providerTransactionId || current.providerTransactionId,
-          }
+          })
         : current);
 
       if (payment.checkoutUrl) {
@@ -622,31 +640,33 @@ const handleCheckout = async () => {
 
       {/* SEARCH */}
 
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="min-w-0 space-y-1">
+        <label htmlFor="pos-product-search" className="block text-sm font-medium">
+          Search or Scan Products
+        </label>
+        <span className="flex min-w-0 items-center gap-2">
+          <Search size={18} aria-hidden="true" />
+          <input
+            id="pos-product-search"
+            ref={searchInputRef}
+            value={search}
+            onChange={(e)=>setSearch(e.target.value)}
+            placeholder="Enter a product name, SKU, or barcode"
+            disabled={checkoutLocked || checkoutSubmitting}
+            className="min-w-0 w-full p-2 border rounded-md"
+          />
 
-        <Search size={18}/>
-
-        <input
-          ref={searchInputRef}
-          value={search}
-          onChange={(e)=>setSearch(e.target.value)}
-          placeholder="Search or scan..."
-          aria-label="Search products or scan a barcode"
-          disabled={checkoutLocked || checkoutSubmitting}
-          className="min-w-0 w-full p-2 border rounded-md"
-        />
-
-        <button
-          type="button"
-          aria-label={showScanner ? "Close camera scanner" : "Open camera scanner"}
-          aria-pressed={showScanner}
-          disabled={checkoutLocked || checkoutSubmitting}
-          className="min-h-11 min-w-11 rounded-md p-2 text-blue-600 hover:bg-blue-50 disabled:opacity-50"
-          onClick={() => setShowScanner((visible) => !visible)}
-        >
-          <ScanLine size={20} />
-        </button>
-
+          <button
+            type="button"
+            aria-label={showScanner ? "Close camera scanner" : "Open camera scanner"}
+            aria-pressed={showScanner}
+            disabled={checkoutLocked || checkoutSubmitting}
+            className="min-h-11 min-w-11 rounded-md p-2 text-blue-600 hover:bg-blue-50 disabled:opacity-50"
+            onClick={() => setShowScanner((visible) => !visible)}
+          >
+            <ScanLine size={20} />
+          </button>
+        </span>
       </div>
 
       {showScanner && (
@@ -774,18 +794,18 @@ const handleCheckout = async () => {
   <span>Ksh {subTotal.toFixed(2)}</span>
 </div>
 
-<label className="flex items-center justify-between gap-3 text-sm">
-  Discount (Ksh)
+<label className="block text-sm">
+  <span>Discount (Ksh)</span>
   <input type="number" min="0" max={subTotal} step="0.01" value={discountAmount}
     disabled={checkoutLocked || checkoutSubmitting}
-    onChange={e => { checkoutIdRef.current = null; setDiscountAmount(Number(e.target.value)); }} className="w-24 border rounded p-1" />
+    onChange={e => { checkoutIdRef.current = null; setDiscountAmount(Number(e.target.value)); }} className="mt-1 w-full border rounded p-2" />
 </label>
 
-<label className="flex items-center justify-between gap-3 text-sm">
-  Tax (%)
+<label className="block text-sm">
+  <span>Tax Rate (%)</span>
   <input type="number" min="0" max="100" step="0.01" value={taxRate}
     disabled={checkoutLocked || checkoutSubmitting}
-    onChange={e => { checkoutIdRef.current = null; setTaxRate(Number(e.target.value)); }} className="w-24 border rounded p-1" />
+    onChange={e => { checkoutIdRef.current = null; setTaxRate(Number(e.target.value)); }} className="mt-1 w-full border rounded p-2" />
 </label>
 
 <div className="flex justify-between">
@@ -839,7 +859,7 @@ const handleCheckout = async () => {
 
 {paymentType === "mpesa" && (
   <label className="block text-sm">
-    M-Pesa phone number
+    M-Pesa phone number for payment prompt
     <input
       type="tel"
       value={paymentPhone}
@@ -850,6 +870,9 @@ const handleCheckout = async () => {
       className="mt-1 w-full rounded border p-2"
       required
     />
+    <span className="mt-1 block text-xs text-slate-500">
+      We’ll send an STK Push to this number. The sale is confirmed only after M-Pesa verifies payment.
+    </span>
   </label>
 )}
 
@@ -886,14 +909,48 @@ const handleCheckout = async () => {
 {(paymentType === "cash" || paymentType === "credit") && (
   <label className="block text-sm">
     {paymentType === "cash" ? "Cash received (Ksh)" : "Paid now (Ksh)"}
-    <input type="number" min="0" max={total} step="0.01" value={customerCash}
+    <input type="number" min="0" step="0.01" value={customerCash}
       disabled={checkoutLocked || checkoutSubmitting}
       onChange={e => { checkoutIdRef.current = null; setCustomerCash(e.target.value); }} placeholder={paymentType === "cash" ? total.toFixed(2) : "0.00"}
       className="w-full border rounded p-2 mt-1" />
   </label>
 )}
 
-{change > 0 && <div className="text-sm">Change due: Ksh {change.toFixed(2)}</div>}
+{paymentType === "cash" && total > 0 && (
+  <div className="space-y-2">
+    <p className="text-xs font-medium text-slate-500">Quick cash amounts</p>
+    <div className="flex flex-wrap gap-2">
+      {[total, Math.ceil(total / 100) * 100, Math.ceil(total / 500) * 500, Math.ceil(total / 1000) * 1000]
+        .filter((amount, index, values) => amount >= total && values.indexOf(amount) === index)
+        .map((amount) => (
+          <button
+            key={amount}
+            type="button"
+            disabled={checkoutLocked || checkoutSubmitting}
+            onClick={() => {
+              checkoutIdRef.current = null;
+              setCustomerCash(amount.toFixed(2));
+            }}
+            className="rounded border px-3 py-1.5 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-slate-800"
+          >
+            Ksh {amount.toFixed(2)}
+          </button>
+        ))}
+    </div>
+  </div>
+)}
+
+{paymentType === "cash" && (
+  <div className={`rounded-lg p-3 ${change > 0 ? "bg-emerald-100 text-emerald-950 dark:bg-emerald-950/50 dark:text-emerald-100" : "bg-slate-100 dark:bg-slate-800"}`}>
+    <p className="text-sm">Amount applied: Ksh {Math.min(
+      customerCash.trim() === "" ? total : Number(customerCash) || 0,
+      total,
+    ).toFixed(2)}</p>
+    {Math.min(customerCash.trim() === "" ? total : Number(customerCash) || 0, total) < total
+      ? <p className="text-lg font-bold">Balance due: Ksh {(total - Math.min(Number(customerCash) || 0, total)).toFixed(2)}</p>
+      : <p className="text-lg font-bold">Change due: Ksh {change.toFixed(2)}</p>}
+  </div>
+)}
 
 {paymentType === "credit" && !selectedCustomerId && (
   <label className="block text-sm">
@@ -926,9 +983,17 @@ const handleCheckout = async () => {
                 Payment {pendingPayment.status || "pending"} · {pendingPayment.provider}
               </p>
               <p className="text-xs">Sale {pendingPayment.saleId} · {pendingPayment.currency} {Number(pendingPayment.amount || 0).toFixed(2)}</p>
-              <p className="break-all text-xs">
-                Payment ID: {pendingPayment.providerTransactionId || pendingPayment.providerReference || pendingPayment.saleId}
-              </p>
+              {pendingPayment.provider === "mpesa" && pendingPayment.paymentCode ? (
+                <div className="rounded border border-amber-300 bg-white/70 p-2">
+                  <p className="text-xs font-medium">Unique M-Pesa payment code</p>
+                  <p className="font-mono text-lg font-bold tracking-wider">{pendingPayment.paymentCode}</p>
+                  <p className="text-xs">Ask the customer to approve the prompt. Payment status is checked automatically.</p>
+                </div>
+              ) : (
+                <p className="break-all text-xs">
+                  Payment ID: {pendingPayment.providerTransactionId || pendingPayment.providerReference || pendingPayment.saleId}
+                </p>
+              )}
               {pendingPayment.providerTransactionId && pendingPayment.providerReference &&
                 pendingPayment.providerTransactionId !== pendingPayment.providerReference && (
                   <p className="break-all text-xs">
@@ -980,81 +1045,13 @@ const handleCheckout = async () => {
 
       </div>
 
-      {/* RECEIPT */}
-
-      <div className="hidden">
-
-        <div
-          ref={receiptRef}
-          className="p-4 w-72 text-sm font-mono"
-        >
-
-          <div className="text-center">
-
-            <h2 className="font-bold">
-              SmartStock POS
-            </h2>
-
-            <p>{receiptData ? new Date(receiptData.createdAt).toLocaleString() : ""}</p>
-            {receiptData?.receiptNo && <p>Receipt {receiptData.receiptNo}</p>}
-            {receiptData?.saleId && <p>Sale {receiptData.saleId}</p>}
-            {receiptData?.saleId && (
-              <p>Payment ID {receiptData.providerTransactionId || receiptData.providerReference || receiptData.saleId}</p>
-            )}
-            {receiptData?.providerTransactionId && receiptData?.providerReference &&
-              receiptData.providerTransactionId !== receiptData.providerReference && (
-                <p>Provider reference {receiptData.providerReference}</p>
-              )}
-            {receiptData && <p>{receiptData.customerName}</p>}
-
-          </div>
-
-          <hr/>
-
-          {(receiptData?.items || []).map((i)=>(
-            <div
-              key={i.cartId}
-              className="flex justify-between"
-            >
-              <span>{i.name} x{i.qty}</span>
-              <span>
-                {(i.qty*i.retailPrice).toFixed(2)}
-              </span>
-            </div>
-          ))}
-
-          <hr/>
-
-          <div className="flex justify-between">
-            <span>Subtotal</span>
-            <span>{Number(receiptData?.subtotal || 0).toFixed(2)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span>Discount</span>
-            <span>{Number(receiptData?.discount || 0).toFixed(2)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span>Tax</span>
-            <span>{Number(receiptData?.tax || 0).toFixed(2)}</span>
-          </div>
-          <div className="flex justify-between font-bold">
-            <span>Total</span>
-            <span>{Number(receiptData?.total || 0).toFixed(2)}</span>
-          </div>
-
-          <hr/>
-
-          <div className="flex justify-between">
-            <span>Payment</span>
-            <span>{receiptData?.paymentType || ""} · {receiptData?.paymentStatus || ""}</span>
-          </div>
-
-          <div className="text-center text-xs">
-            Thank you for shopping
-          </div>
-
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed left-[-10000px] top-0"
+      >
+        <div ref={receiptRef}>
+          <ReceiptDocument receipt={receiptData?.snapshot} />
         </div>
-
       </div>
 
       {toast && (

@@ -100,7 +100,7 @@ export class BarcodeScanBuffer {
       this.reset();
     }
 
-    if (key === "Enter") {
+    if (key === "Enter" || key === "Tab") {
       const duration = this.startedAt === null ? 0 : timestamp - this.startedAt;
       const averageDelay = this.value.length > 1
         ? duration / (this.value.length - 1)

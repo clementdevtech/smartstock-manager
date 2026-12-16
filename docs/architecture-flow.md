@@ -5,6 +5,100 @@ routing paths. The default/control PostgreSQL authenticates administrators and
 resolves manager account ownership; managers are verified against their admin's
 tenant PostgreSQL, while employees authenticate from SQLite.
 
+## Whole application flow
+
+This overview connects the app's entry points, sign-in, role-based workspaces,
+business features, API, data stores, and offline synchronization. The detailed
+sections below cover authentication, database routing, and deployment behavior.
+
+```mermaid
+flowchart TD
+    Start[Open SmartStock] --> Platform{Where is it running?}
+    Platform -- Desktop --> Electron[Electron shell<br/>starts embedded Express API and SQLite]
+    Electron --> DesktopClient[React application<br/>HashRouter]
+    Platform -- Web or mobile --> WebClient[React application<br/>BrowserRouter]
+
+    DesktopClient --> Startup[Restore saved session<br/>or show sign-in]
+    WebClient --> Startup
+    Startup --> AuthChoice{Sign-in flow}
+    AuthChoice -- Register --> Register[Register admin account]
+    AuthChoice -- Forgot password --> Reset[Request and verify reset code]
+    Register --> Login[Sign in]
+    Reset --> Login
+    AuthChoice -- Sign in --> Login
+    Login --> Auth[Authenticate account<br/>and issue session]
+    Auth --> AuthOK{Credentials valid?}
+    AuthOK -- No --> AuthError[Show sign-in error]
+    AuthError --> Login
+    AuthOK -- Yes --> Role{Account role?}
+
+    Role -- Superadmin --> Superadmin[Platform console<br/>admins, integrations, keys,<br/>store and database setup]
+    Role -- Admin --> AdminSetup{Admin tenant database<br/>configured?}
+    AdminSetup -- No --> Configure[Verify and save tenant database]
+    Configure --> AdminWorkspace
+    AdminSetup -- Yes --> AdminWorkspace[Store workspace<br/>dashboard and store switcher]
+    Role -- Manager --> StaffAccess[Resolve assigned store<br/>and page permissions]
+    Role -- Employee --> StaffAccess
+    StaffAccess --> StaffPages[Open permitted workspace pages]
+    StaffPages --> POS
+
+    AdminWorkspace --> Modules
+    subgraph Modules[Store workspace features]
+        POS[Point of sale<br/>scan/select items, customer,<br/>payment, receipt]
+        Inventory[Inventory<br/>items, stock, scanner, CSV]
+        Sales[Sales history]
+        Customers[Customers and credit]
+        Operations[Operations<br/>expenses and staff]
+        Payments[Payments]
+        Insights[Dashboard, reports,<br/>forecast and targets]
+        Resources[Business Resource Centre<br/>permission-gated templates and<br/>available store-scoped reports]
+        AccountingSetup[Accounting readiness<br/>owner-only setup and opening-balance drafts]
+        StockCounts[Stock counts<br/>snapshot, physical counts,<br/>variance review and approval]
+        Settings[Settings, backups,<br/>activity and staff access]
+        POS -->|Sale and stock changes| Sales
+        Inventory -->|Stock updates| Insights
+        Sales --> Insights
+        Customers --> Insights
+        Operations --> Insights
+        Inventory --> Resources
+        Sales --> Resources
+        Operations --> Resources
+        Resources --> Insights
+        AccountingSetup --> TenantDB
+        StockCounts --> TenantDB
+    end
+    StaffPages --> Modules
+
+    Modules --> API[API request]
+    Superadmin --> API
+    API --> APIPath{API connection}
+    APIPath -- Hosted service available --> HostedAPI[Hosted Express API]
+    APIPath -- Desktop offline<br/>cached employee or queued work --> LocalAPI[Embedded Express API]
+    HostedAPI --> Middleware[Request validation,<br/>authentication, role and page access]
+    LocalAPI --> Middleware
+    Middleware --> Allowed{Allowed and valid?}
+    Allowed -- No --> APIError[Return API error<br/>and show feedback]
+    Allowed -- Yes --> Route[Route to feature controller]
+    Route --> DataChoice{Data and connectivity}
+    DataChoice -- Platform accounts,<br/>store directory, profiles --> ControlDB[(Control PostgreSQL)]
+    DataChoice -- Store operations --> TenantDB[(Admin tenant PostgreSQL<br/>scoped by admin and store)]
+    DataChoice -- Desktop offline<br/>employee or queued work --> SQLite[(Local SQLite)]
+    ControlDB --> Response[Return result to application]
+    TenantDB --> Response
+    SQLite --> Response
+    Response --> Modules
+
+    SQLite --> Pending[Supported offline changes<br/>remain queued locally]
+    Pending --> Sync[Background sync and retry]
+    Sync --> TenantDB
+    TenantDB -. Sync succeeds .-> Synced[Mark local changes synced]
+    Synced --> SQLite
+    TenantDB -. Unavailable .-> Pending
+
+    Startup -. Offline scanner grant available .-> ScannerOnly[Enter offline scanner-only mode]
+    ScannerOnly --> Inventory
+```
+
 ## Runtime and data stores
 
 ```mermaid
@@ -44,7 +138,12 @@ flowchart LR
 
     LocalAPI --> AuthAPI[Auth, role, and page-access middleware]
     HostedBackend --> AuthAPI
-    AuthAPI --> Routes[API route groups<br/>auth, items, sales, customers, integrations, activity,<br/>employees, expenses, reports, forecast, targets,<br/>CSV, settings, keys, backup, admin, super-admin]
+    AuthAPI --> Routes[API route groups<br/>auth, items, sales, customers, integrations, activity,<br/>employees, expenses, reports, accounting, forecast, targets,<br/>CSV, settings, keys, backup, admin, super-admin]
+    Routes --> ResourceRoutes[Resource Centre API<br/>permission checks and file generation]
+    ResourceRoutes --> TenantPool
+    ResourceRoutes --> SQLite
+    Routes --> AccountingRoutes[Accounting API<br/>owner-only setup, opening balances,<br/>and stock-count sessions]
+    AccountingRoutes --> TenantPool
     Routes --> SQLite
     Routes --> HostedControlPG
     Routes --> ControlPG
@@ -185,9 +284,10 @@ flowchart TD
     ProtectedAPI --> VerifyJWT[Verify JWT]
     VerifyJWT --> AccessCheck[Check role and page/API permissions]
     AccessCheck --> RoleRoute{Authenticated role?}
-    RoleRoute -- Admin --> AdminPages[Store admin: dashboard, POS, inventory,<br/>sales, reports, settings, operations,<br/>payments, customers, activity, tenant DB profile]
+    RoleRoute -- Admin --> AdminPages[Store admin: dashboard, POS, inventory,<br/>sales, reports, Resource Centre, settings,<br/>operations, payments, customers, activity, tenant DB profile]
     RoleRoute -- Superadmin --> SuperadminPages[Platform superadmin: admins, keys,<br/>integrations, platform and store DB config]
     RoleRoute -- Staff --> StaffPages[Assigned pages only]
+    StaffPages --> ResourcePage[Resource Centre page access<br/>plus per-category view/generate/download/print grants]
     AdminPages --> CreateStaff[Create employee or manager<br/>through admin-protected staff API]
     CreateStaff --> EmployeeAccount[Employee credentials in SQLite]
     CreateStaff --> ManagerAccount[Manager credentials in admin PostgreSQL;<br/>routing metadata in control PostgreSQL]
@@ -272,3 +372,10 @@ flowchart TD
   surface in `smartstock_account_activity`.
 - No production PostgreSQL URL or certificate is embedded in this diagram or
   source documentation.
+- Accounting setup, opening-balance drafts, and stock-count sessions are stored
+  in the selected tenant/store database. Stock-count approval compares the
+  captured inventory snapshot with current tenant quantities and applies only
+  unchanged-item variances atomically. Desktop counts require inventory sync.
+  The legacy balance-sheet endpoint returns HTTP 501; balance sheet, cash flow,
+  profit and loss, and stock-variance reports remain unavailable until their
+  ledgers and reconciliations exist.

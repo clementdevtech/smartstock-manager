@@ -11,6 +11,7 @@ import {
   Users,
 } from "lucide-react";
 import { api } from "../utils/api";
+import ReceiptActions from "../components/ReceiptActions";
 
 const emptyForm = {
   name: "",
@@ -269,15 +270,17 @@ export default function Customers() {
                   {customers.length}
                 </span>
               </div>
-              <label className="relative mt-3 block">
-                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search name, phone, or email"
-                  aria-label="Search customers"
-                />
+              <label className="mt-3 block space-y-1 text-sm font-medium">
+                <span>Search Customers</span>
+                <span className="relative block">
+                  <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+                  <input
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 dark:border-slate-700 dark:bg-slate-950"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Search by name, phone, or email"
+                  />
+                </span>
               </label>
             </div>
             <div className="max-h-[34rem] divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
@@ -429,6 +432,7 @@ export default function Customers() {
                           <th className="px-4 py-3 font-semibold">Date</th>
                           <th className="px-4 py-3 font-semibold">Status</th>
                           <th className="px-4 py-3 text-right font-semibold">Total</th>
+                          <th className="px-4 py-3 font-semibold">Receipt</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -445,6 +449,9 @@ export default function Customers() {
                             </td>
                             <td className="px-4 py-3 text-right font-semibold">
                               {formatCurrency(sale.total, sale.currency || "KES")}
+                            </td>
+                            <td className="px-4 py-3">
+                              <ReceiptActions identifier={sale.saleId || sale.receiptNo || sale.id} />
                             </td>
                           </tr>
                         ))}

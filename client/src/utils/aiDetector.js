@@ -8,12 +8,15 @@ import * as coco from "@tensorflow-models/coco-ssd";
 let model = null;
 let backendUsed = null;
 let lastRun = 0;
+const LOCAL_MODEL_URL = "indexeddb://smartstock-scanner/coco-ssd-lite-v1";
+const DOWNLOAD_MODEL_URL =
+  "https://storage.googleapis.com/tfjs-models/savedmodel/ssdlite_mobilenet_v2/model.json";
 
 /* ============================================
    CONFIGURE WASM PATH (VITE / ELECTRON SAFE)
 ============================================ */
 
-setWasmPaths("/wasm/");
+setWasmPaths(new URL("wasm/", document.baseURI).href);
 
 /* ============================================
    SMART BACKEND SELECTION
@@ -63,15 +66,38 @@ async function selectBackend() {
    LOAD DETECTOR
 ============================================ */
 
-export const loadAIDetector = async () => {
+export const hasAIDetectorModel = async () => {
+  const storedModels = await tf.io.listModels();
+  return Boolean(storedModels[LOCAL_MODEL_URL]);
+};
+
+export const loadAIDetector = async ({ allowDownload = false, onProgress } = {}) => {
 
   if (model) return model;
 
   await selectBackend();
 
-  model = await coco.load({
-    base: "lite_mobilenet_v2"
-  });
+  if (await hasAIDetectorModel()) {
+    model = await coco.load({
+      base: "lite_mobilenet_v2",
+      modelUrl: LOCAL_MODEL_URL,
+    });
+  } else {
+    if (!allowDownload) {
+      throw new Error("The local object detection model is not installed.");
+    }
+
+    const downloadedModel = await tf.loadGraphModel(DOWNLOAD_MODEL_URL, { onProgress });
+    try {
+      await downloadedModel.save(LOCAL_MODEL_URL);
+    } finally {
+      downloadedModel.dispose();
+    }
+    model = await coco.load({
+      base: "lite_mobilenet_v2",
+      modelUrl: LOCAL_MODEL_URL,
+    });
+  }
 
   console.log("COCO-SSD model loaded using:", backendUsed);
 
@@ -85,7 +111,7 @@ export const loadAIDetector = async () => {
 
 export const detectObjects = async (video) => {
 
-  if (!model) return [];
+  if (!model) throw new Error("The local object detection model is not loaded.");
 
   /* Throttle detection (max ~10 FPS) */
 
@@ -96,17 +122,7 @@ export const detectObjects = async (video) => {
 
   lastRun = now;
 
-  try {
-
-    const predictions = await model.detect(video);
-
-    return predictions.filter(p => p.score > 0.6);
-
-  } catch (err) {
-
-    console.warn("Detection error:", err);
-    return [];
-
-  }
+  const predictions = await model.detect(video, 20, 0.6);
+  return predictions.filter(p => p.score > 0.6);
 
 };

@@ -1,6 +1,6 @@
 {
   "name": "smartstock-desktop",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "desktopName": "smartstock-pos",
   "private": true,
   "main": "electron/main.js",

@@ -2,6 +2,7 @@ export const BUSINESS_TYPES = Object.freeze([
   "retail",
   "pharmacy",
   "restaurant",
+  "hotel",
   "wholesale",
   "electronics",
   "hardware",

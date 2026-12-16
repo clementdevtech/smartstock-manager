@@ -55,7 +55,7 @@ test("M-Pesa obtains a token and creates a normalized STK Push request", async (
       shortcode: "123456",
       passkey: "pass-key",
     },
-    phoneNumber: "254700000000",
+    phoneNumber: "+254 700 000 000",
     amount: 25,
     accountReference: "INV-4",
     transactionDescription: "Invoice payment",
@@ -73,7 +73,32 @@ test("M-Pesa obtains a token and creates a normalized STK Push request", async (
   assert.match(fetchImpl.calls[0].url, /^https:\/\/sandbox\.safaricom\.co\.ke\/oauth/);
   assert.match(fetchImpl.calls[1].url, /\/mpesa\/stkpush\/v1\/processrequest$/);
   assert.equal(fetchImpl.calls[1].options.headers.Authorization, "Bearer access-token");
-  assert.equal(JSON.parse(fetchImpl.calls[1].options.body).Amount, 25);
+  const stkRequest = JSON.parse(fetchImpl.calls[1].options.body);
+  assert.equal(stkRequest.Amount, 25);
+  assert.equal(stkRequest.PartyA, "254700000000");
+  assert.equal(stkRequest.PhoneNumber, "254700000000");
+});
+
+test("M-Pesa STK Push rejects invalid customer phone numbers before calling Safaricom", async () => {
+  const fetchImpl = mockFetch([]);
+  await assert.rejects(
+    createMpesaStkPush({
+      config: {
+        consumerKey: "consumer-key",
+        consumerSecret: "consumer-secret",
+        shortcode: "123456",
+        passkey: "pass-key",
+      },
+      phoneNumber: "555123",
+      amount: 25,
+      accountReference: "SS1234567890",
+      transactionDescription: "Sale payment",
+      callbackUrl: "https://example.test/mpesa/callback",
+      fetchImpl,
+    }),
+    /valid Kenyan mobile number/
+  );
+  assert.equal(fetchImpl.calls.length, 0);
 });
 
 test("Stripe creates a hosted Checkout Session and rejects provider errors safely", async () => {

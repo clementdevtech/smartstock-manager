@@ -16,14 +16,25 @@ function requiredPermissions(req) {
     if (path === "/" && method === "POST") return ["pos"];
     if (path === "/" && method === "GET") return ["sales"];
     if (path === "/summary/daily") return ["dashboard", "sales", "reports"];
+    if (path === "/customer-receipts" || path.startsWith("/customer-receipts/")) {
+      return ["operations", "sales"];
+    }
     if (path === "/receivables" || path.endsWith("/receipts")) return ["operations", "sales"];
+    if (path.endsWith("/receipt")) return ["pos", "sales", "customers", "operations"];
     return ["sales"];
   }
 
   if (base === "/api/customers") return ["pos", "customers"];
-  if (base === "/api/payments") return ["pos", "payments"];
+  if (base === "/api/customer-credit") return ["operations"];
+  if (base === "/api/payments") {
+    if (method === "POST" && /^\/intents\/[^/]+\/reconcile$/.test(path)) {
+      return ["payments"];
+    }
+    return ["pos", "payments"];
+  }
   if (base === "/api/expenses") return ["operations"];
   if (base === "/api/reports") return ["dashboard", "reports"];
+  if (base === "/api/resources") return ["resources"];
   if (base === "/api/forecast" || base === "/api/targets") return ["dashboard", "reports"];
   if (base === "/api/activity" && path === "/recent") return ["activity"];
   if (base === "/api/settings" && path === "/business-type" && method === "GET") {

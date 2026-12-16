@@ -455,8 +455,8 @@ export const pageGuides = {
       {
         title: "Understand the numbers",
         description:
-          "Review revenue, tax, gross profit, net profit, and outstanding balances for each currency in the period.",
-        selector: "text=Net profit",
+          "Review revenue, tax, gross profit, the operating profit indicator, and outstanding balances. This is not a verified P&L.",
+        selector: "text=Operating profit indicator",
       },
       {
         title: "Forecast future demand",
