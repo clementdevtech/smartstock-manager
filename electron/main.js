@@ -8,6 +8,7 @@ const { spawn } = require("child_process");
 const fs = require("fs-extra");
 const Store = require("electron-store").default;
 const secureStore = require("./secureStore");
+const { waitForBackendHealth } = require("./backendHealth");
 const {
   validateDatabaseUrl,
   validatePostgresCaCertificate,
@@ -48,8 +49,10 @@ let mainWindow;
 let splashWindow;
 let secureSetupWindow;
 let secureSetupOptions;
+let secureSetupRecoveryConfig = null;
 let secureSetupSaved = false;
 let backendProcess;
+let backendSpawnError = null;
 let updateWindow;
 
 let updateState = "idle";
@@ -653,29 +656,6 @@ function getBackendWorkingDirectory() {
 /* ======================================================
    🏥 HEALTH CHECK
 ====================================================== */
-function waitForHealth(timeout = 60000) {
-  return new Promise((resolve, reject) => {
-    const start = Date.now();
-
-    const check = () => {
-      const request = http.get(HEALTH_URL, (res) => {
-        res.resume();
-        if (res.statusCode === 200) return resolve();
-        retry();
-      });
-      request.on("error", retry);
-
-      function retry() {
-        if (Date.now() - start > timeout)
-          return reject(new Error("Health timeout"));
-        setTimeout(check, 500);
-      }
-    };
-
-    check();
-  });
-}
-
 /* ======================================================
    🚀 START BACKEND
 ====================================================== */
@@ -705,6 +685,7 @@ async function startBackend() {
 
   delete backendEnv.ELECTRON_RUN_AS_NODE;
   backendEnv.ELECTRON_RUN_AS_NODE = "1";
+  backendSpawnError = null;
   backendProcess = spawn(process.execPath, [entry], {
     cwd: getBackendWorkingDirectory(),
     stdio: ["ignore", "pipe", "pipe"],
@@ -718,11 +699,20 @@ async function startBackend() {
   backendProcess.stderr.on("data", d =>
     log.error("[BACKEND ERROR]", redactBackendOutput(d, backendEnv))
   );
+  backendProcess.on("error", error => {
+    backendSpawnError = error;
+    log.error("Backend process could not start:", error);
+  });
   backendProcess.on("exit", code => {
     if (!app.isQuitting) log.error("Backend exited unexpectedly:", code);
   });
 
-  await waitForHealth(60000);
+  await waitForBackendHealth({
+    url: HEALTH_URL,
+    timeoutMs: 60000,
+    backendProcess,
+    getSpawnError: () => backendSpawnError,
+  });
 
   log.info("✅ Backend ready");
   sendSplash({ status: "Backend ready", progress: 70 });
@@ -748,16 +738,24 @@ app.whenReady().then(async () => {
     log.error("Cache clear failed:", err.message);
   }
 
-  const initialConfig = secureStore.getAll();
+  const secureConfigResult = secureStore.getAllRecoverably();
+  const initialConfig = secureConfigResult.values;
+  const recoveringSecureConfig = secureConfigResult.failedKeys.length > 0;
+  secureSetupRecoveryConfig = recoveringSecureConfig ? initialConfig : null;
   const existingJwtSecret = initialConfig.SMARTSTOCK_JWT_SECRET
     || process.env.SMARTSTOCK_JWT_SECRET
     || process.env.JWT_SECRET;
   const setupOptions = getSetupOptions(initialConfig);
-  if (!existingJwtSecret) {
+  if (recoveringSecureConfig) {
+    setupOptions.recoverSecureConfig = true;
+    setupOptions.recoveryNotice =
+      "Some saved secure settings cannot be decrypted on this device or OS account. Confirm or re-enter the PostgreSQL connection. Saving backs up the old encrypted settings; local SQLite records are not erased. You may need to sign in again.";
+  }
+  if (!existingJwtSecret && !recoveringSecureConfig) {
     const jwtSecret = crypto.randomBytes(48).toString("base64url");
     secureStore.save("SMARTSTOCK_JWT_SECRET", jwtSecret);
   }
-  if (setupOptions.databaseError) {
+  if (setupOptions.databaseError || recoveringSecureConfig) {
     log.info("Secure setup is required");
     const saved = await openSecureSetup(setupOptions);
     if (!saved) {
@@ -814,7 +812,10 @@ ipcMain.handle("secure-setup:save", (event, settings) => {
     throw new Error("PostgreSQL is required for administrator sign-in.");
   }
 
-  const existingConfig = secureStore.getAll();
+  const recoveringSecureConfig = secureSetupOptions.recoverSecureConfig === true;
+  const existingConfig = recoveringSecureConfig
+    ? secureSetupRecoveryConfig || {}
+    : secureStore.getAll();
   const values = {
     SMARTSTOCK_DATABASE_MODE: "postgres",
   };
@@ -849,7 +850,16 @@ ipcMain.handle("secure-setup:save", (event, settings) => {
     values.SMARTSTOCK_JWT_SECRET = crypto.randomBytes(48).toString("base64url");
   }
 
-  secureStore.saveMany(values, removeKeys);
+  if (recoveringSecureConfig) {
+    const recoveredConfig = { ...existingConfig, ...values };
+    for (const key of removeKeys) {
+      delete recoveredConfig[key];
+    }
+    secureStore.replaceAll(recoveredConfig);
+    secureSetupRecoveryConfig = null;
+  } else {
+    secureStore.saveMany(values, removeKeys);
+  }
   secureSetupSaved = true;
   secureSetupWindow.close();
   return { saved: true };

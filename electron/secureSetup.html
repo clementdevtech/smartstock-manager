@@ -40,6 +40,7 @@
       employee records are stored in local SQLite and synchronize when PostgreSQL
       is available.
     </p>
+    <p id="recoveryNotice" class="note" role="status" hidden></p>
     <form id="setup">
       <fieldset>
         <legend>Administrator database</legend>
@@ -81,6 +82,7 @@
     const caCertificateInput = document.getElementById("caCertificate");
     const submit = document.getElementById("submit");
     const error = document.getElementById("error");
+    const recoveryNotice = document.getElementById("recoveryNotice");
     let hasExistingDatabase = false;
     let hasExistingPostgresCa = false;
 
@@ -99,6 +101,10 @@
     window.secureSetup.getOptions().then((options) => {
       hasExistingDatabase = options.hasExistingDatabase;
       hasExistingPostgresCa = options.hasExistingPostgresCa;
+      if (options.recoveryNotice) {
+        recoveryNotice.textContent = options.recoveryNotice;
+        recoveryNotice.hidden = false;
+      }
       existingLabel.hidden = !hasExistingDatabase;
       existingCaLabel.hidden = !hasExistingPostgresCa;
       useExisting.checked = hasExistingDatabase;

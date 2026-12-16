@@ -74,20 +74,61 @@ function save(key, value) {
   saveMany({ [key]: value });
 }
 
-function load(key) {
+function getAllRecoverably() {
   if (!safeStorage.isEncryptionAvailable()) {
     throw new Error("OS secure storage is unavailable.");
   }
 
   const data = readStore();
-  const record = data[key];
-  if (!record) return null;
+  const values = {};
+  const failedKeys = [];
+  for (const [key, encryptedValue] of Object.entries(data)) {
+    try {
+      values[key] = safeStorage.decryptString(Buffer.from(encryptedValue, "base64"));
+    } catch {
+      failedKeys.push(key);
+    }
+  }
+  return { values, failedKeys };
+}
 
+function backupStoreFile() {
+  if (!fs.existsSync(storeFile)) return null;
+  const backupFile = `${storeFile}.recovery-${Date.now()}-${crypto.randomBytes(8).toString("hex")}.bak`;
   try {
-    return safeStorage.decryptString(Buffer.from(record, "base64"));
-  } catch {
+    fs.copyFileSync(storeFile, backupFile, fs.constants.COPYFILE_EXCL);
+  } catch (error) {
+    throw new Error("Unable to preserve the existing secure configuration.", {
+      cause: error,
+    });
+  }
+  return backupFile;
+}
+
+function replaceAll(values) {
+  const encrypted = {};
+  for (const [key, value] of Object.entries(values)) {
+    encrypted[key] = encrypt(value);
+  }
+  const backupFile = backupStoreFile();
+  writeStore(encrypted);
+  return backupFile;
+}
+
+function load(key) {
+  const { values, failedKeys } = getAllRecoverably();
+  if (failedKeys.includes(key)) {
     throw new Error("Stored secure configuration could not be decrypted.");
   }
+  return Object.hasOwn(values, key) ? values[key] : null;
+}
+
+function getAll() {
+  const { values, failedKeys } = getAllRecoverably();
+  if (failedKeys.length) {
+    throw new Error("Stored secure configuration could not be decrypted.");
+  }
+  return values;
 }
 
 function remove(key) {
@@ -96,23 +137,12 @@ function remove(key) {
   writeStore(data);
 }
 
-function getAll() {
-  if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error("OS secure storage is unavailable.");
-  }
-
-  const data = readStore();
-  const values = {};
-
-  for (const [key, encryptedValue] of Object.entries(data)) {
-    try {
-      values[key] = safeStorage.decryptString(Buffer.from(encryptedValue, "base64"));
-    } catch {
-      throw new Error("Stored secure configuration could not be decrypted.");
-    }
-  }
-
-  return values;
-}
-
-module.exports = { save, saveMany, load, remove, getAll };
+module.exports = {
+  save,
+  saveMany,
+  load,
+  remove,
+  getAll,
+  getAllRecoverably,
+  replaceAll,
+};

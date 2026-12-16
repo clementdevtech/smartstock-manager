@@ -145,3 +145,42 @@ test("inaccessible storage writes and damaged encrypted values fail explicitly",
     fs.rmSync(userDataPath, { recursive: true, force: true });
   }
 });
+
+test("secure configuration recovery preserves decryptable values and backs up the old store", () => {
+  const userDataPath = createTempDirectory();
+  try {
+    const secureStore = loadSecureStore(userDataPath);
+    secureStore.saveMany({
+      SMARTSTOCK_JWT_SECRET: "recoverable-secret",
+      SMARTSTOCK_DATABASE_URL: "postgresql://db.example/store",
+    });
+
+    const storePath = path.join(userDataPath, "secure.json");
+    const damagedStore = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    damagedStore.SMARTSTOCK_PGSSL_CA = Buffer.from("unreadable-value").toString("base64");
+    fs.writeFileSync(storePath, JSON.stringify(damagedStore));
+
+    const recovery = secureStore.getAllRecoverably();
+    assert.deepEqual(recovery, {
+      values: {
+        SMARTSTOCK_JWT_SECRET: "recoverable-secret",
+        SMARTSTOCK_DATABASE_URL: "postgresql://db.example/store",
+      },
+      failedKeys: ["SMARTSTOCK_PGSSL_CA"],
+    });
+
+    const backupPath = secureStore.replaceAll({
+      ...recovery.values,
+      SMARTSTOCK_DATABASE_MODE: "postgres",
+    });
+    assert.ok(backupPath);
+    assert.deepEqual(JSON.parse(fs.readFileSync(backupPath, "utf8")), damagedStore);
+    assert.deepEqual(secureStore.getAll(), {
+      SMARTSTOCK_JWT_SECRET: "recoverable-secret",
+      SMARTSTOCK_DATABASE_URL: "postgresql://db.example/store",
+      SMARTSTOCK_DATABASE_MODE: "postgres",
+    });
+  } finally {
+    fs.rmSync(userDataPath, { recursive: true, force: true });
+  }
+});

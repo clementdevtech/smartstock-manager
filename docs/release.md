@@ -120,6 +120,12 @@ certificate during setup. The certificate is validated and stored with OS
 secure storage; certificate verification remains enabled. Do not select or
 package private keys.
 
+Encrypted settings are protected by the local OS account and should not be
+copied between devices or Windows accounts. If SmartStock cannot decrypt a
+saved setting, startup opens secure setup so the user can confirm or re-enter
+the PostgreSQL connection. Saving backs up the old encrypted settings without
+deleting local SQLite records; users may need to sign in again.
+
 For the hosted phone app, the store admin must sign in and configure the
 account's PostgreSQL tenant database in Settings before managers or employees
 can sign in or use store operations. The backend verifies the connection and
