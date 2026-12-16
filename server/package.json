@@ -52,7 +52,8 @@
     },
     "nodemon": {
       "minimatch": "^11.0.12"
-    }
+    },
+    "semver@^7.0.0": "7.8.6"
   },
   "allowScripts": {
     "better-sqlite3@13.2.0": true

@@ -15,7 +15,7 @@ and social posts.
 | --- | --- |
 | SmartStock web app | <https://smartstock-manager.pages.dev/> |
 | Android, Windows, and Linux download hub | <https://smartstock-manager.pages.dev/download/> |
-| Android APK file | <https://smartstock-manager.pages.dev/downloads/smartstock.apk> |
+| Android APK file | <https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Android.apk> |
 | Windows/Linux release page | <https://github.com/clementdevtech/smartstock-manager/releases/latest> |
 | Windows x64 installer | <https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Windows-Setup.exe> |
 | Linux x86_64 AppImage | <https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Linux-x86_64.AppImage> |
@@ -26,9 +26,9 @@ The stable Windows and Linux URLs rely on fixed-name copies attached to each
 GitHub Release from version 1.2.9 onward. The links resolve to the latest
 published release containing those assets.
 
-The Android paths are also stable, but the APK and manifest are deployed by
-the version-tag workflow. They are live after the 1.2.9 Cloudflare Pages
-release deployment and public verification.
+The Android download-page button uses a stable APK asset attached to the
+latest GitHub Release. The app's update checker continues to use the signed
+APK and manifest deployed to Cloudflare Pages by the version-tag workflow.
 
 ## Copy-and-paste HTML
 
@@ -48,7 +48,7 @@ release deployment and public verification.
       </a>
     </li>
     <li>
-      <a href="https://smartstock-manager.pages.dev/downloads/smartstock.apk">
+      <a href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Android.apk">
         Download Android APK
       </a>
     </li>

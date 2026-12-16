@@ -176,6 +176,12 @@ jobs:
           sha256sum "$bundle" | tee "$bundle.sha256"
           sha256sum "$apk" | tee "$apk.sha256"
           cat "$bundle.sha256" "$apk.sha256" >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p android-release-assets
+          cp "$apk" android-release-assets/SmartStock-POS-Android.apk
+          (
+            cd android-release-assets
+            sha256sum SmartStock-POS-Android.apk > SmartStock-POS-Android.apk.sha256
+          )
       - name: Create Android update manifest
         env:
           ANDROID_APK_PATH: android/app/build/outputs/apk/release/app-release.apk
@@ -202,6 +208,14 @@ jobs:
             android/app/build/outputs/apk/release/app-release.apk
             android/app/build/outputs/apk/release/app-release.apk.sha256
             android/app/build/outputs/apk/release/latest.json
+          if-no-files-found: error
+      - name: Store Android APK for GitHub Release
+        uses: actions/upload-artifact@v4
+        with:
+          name: smartstock-android-release-${{ steps.version.outputs.name }}
+          path: |
+            android-release-assets/SmartStock-POS-Android.apk
+            android-release-assets/SmartStock-POS-Android.apk.sha256
           if-no-files-found: error
       - name: Store Cloudflare Pages production site as a CI artifact
         uses: actions/upload-artifact@v4
@@ -373,6 +387,20 @@ jobs:
         with:
           name: smartstock-Linux-${{ steps.version.outputs.name }}
           path: release-assets/linux
+      - name: Download Android APK release asset
+        uses: actions/download-artifact@v4
+        with:
+          name: smartstock-android-release-${{ steps.version.outputs.name }}
+          path: release-assets/android
+      - name: Validate Android release asset and checksum
+        shell: bash
+        run: |
+          test -s release-assets/android/SmartStock-POS-Android.apk
+          test -s release-assets/android/SmartStock-POS-Android.apk.sha256
+          (
+            cd release-assets/android
+            sha256sum --check SmartStock-POS-Android.apk.sha256
+          )
       - name: Validate desktop release payload
         shell: bash
         env:
@@ -428,4 +456,6 @@ jobs:
             release-assets/linux/SmartStock-POS-Linux-amd64.deb \
             release-assets/linux/SmartStock-POS-Linux-amd64.deb.sha256 \
             release-assets/linux/latest-linux.yml \
-            release-assets/linux/SHA256SUMS-linux
+            release-assets/linux/SHA256SUMS-linux \
+            release-assets/android/SmartStock-POS-Android.apk \
+            release-assets/android/SmartStock-POS-Android.apk.sha256

@@ -45,7 +45,7 @@ if (
   throw new Error("The public /download/ route is not serving the cross-platform download page.");
 }
 const requiredDownloadLinks = [
-  'href="../downloads/smartstock.apk"',
+  'href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Android.apk"',
   'href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Windows-Setup.exe"',
   'href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Linux-x86_64.AppImage"',
   'href="https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Linux-amd64.deb"',

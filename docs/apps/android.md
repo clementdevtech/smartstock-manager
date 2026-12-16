@@ -4,7 +4,7 @@
 
 Use the official [Android download page](https://smartstock-manager.pages.dev/download/).
 The direct APK link is
-[smartstock.apk](https://smartstock-manager.pages.dev/downloads/smartstock.apk).
+[SmartStock-POS-Android.apk](https://github.com/clementdevtech/smartstock-manager/releases/latest/download/SmartStock-POS-Android.apk).
 Install only an APK reached from the official SmartStock site.
 
 1. Open the download page on the Android phone and download the APK.

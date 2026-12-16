@@ -11,6 +11,9 @@
     "test": "node --test src/utils/pos.test.js src/utils/businessTypes.test.js src/utils/inventory.test.js src/utils/inventoryScanner.test.js src/utils/cameraCapabilities.test.js src/utils/mobileAppDownload.test.js src/utils/androidAppUpdate.test.js src/services/scanner/cameraService.test.js src/services/scanner/barcodeService.test.js src/services/scanner/ocrService.test.js src/services/scanner/objectRecognitionService.test.js src/services/scanner/ollamaService.test.js src/services/scanner/offlineShell.test.js src/services/scanner/translationService.test.js src/services/scanner/visualSearchService.test.js src/services/scanner/scanHistoryService.test.js src/services/scanner/offlineScannerSession.test.js src/services/scanner/mediapipeObjectDetector.test.js",
     "lint": "eslint . --ext .js,.jsx,.ts,.tsx"
   },
+  "overrides": {
+    "semver@^6.0.0": "6.3.2"
+  },
   "dependencies": {
     "@capacitor/core": "^7.6.11",
     "@huggingface/transformers": "^4.3.2",
