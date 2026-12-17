@@ -14,6 +14,18 @@ test("reports an embedded backend exit instead of waiting for the health timeout
   );
 });
 
+test("includes sanitized backend output when startup exits", async () => {
+  await assert.rejects(
+    waitForBackendHealth({
+      url: "http://127.0.0.1:3333/api/health",
+      timeoutMs: 60_000,
+      backendProcess: { exitCode: 1, signalCode: null },
+      getBackendOutput: () => "Error: listen EADDRINUSE: address already in use",
+    }),
+    /Embedded backend exited before readiness \(code 1\).*EADDRINUSE/,
+  );
+});
+
 test("retries health responses until the embedded backend is ready", async () => {
   let requests = 0;
   const server = http.createServer((_request, response) => {

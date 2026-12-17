@@ -92,6 +92,10 @@ version tag until testing and distribution are approved.
 Windows NSIS and Linux AppImage and Debian `.deb` installs use
 `electron-updater` with the published GitHub Release metadata. Installing a
 Linux `.deb` update may require the user's operating-system authorization.
+Update downloads run in a separate per-user background process, so closing or
+crashing the main app does not interrupt an active download while the user
+session remains logged in. The completed package is verified and cached by
+`electron-updater`; installation remains under the app's normal restart flow.
 Each desktop release keeps the versioned installer filenames used by the
 updater and also publishes fixed-name Windows/Linux installer copies for
 external website buttons. The fixed-name copies have separate SHA-256 files;

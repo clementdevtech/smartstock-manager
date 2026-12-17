@@ -24,7 +24,7 @@ part of this audit.
 
 | Area | Status | Implementation evidence |
 |---|---|---|
-| Desktop backend startup | VERIFIED | `electron/main.js:startBackend` launches the embedded server; `server/server.js:start` listens on `127.0.0.1` in Electron and connects to control PostgreSQL asynchronously. SQLite remains available if control PostgreSQL is unavailable. |
+| Desktop backend startup | VERIFIED | `electron/mainApp.js:startBackend` launches the embedded server; `server/server.js:start` listens on `127.0.0.1` in Electron and connects to control PostgreSQL asynchronously. SQLite remains available if control PostgreSQL is unavailable. |
 | Main role-specific login | VERIFIED | `server/controllers/authController.js:loginUser` handles admin, superadmin, manager, and employee login through `POST /api/auth/login`. |
 | Admin and superadmin password check | VERIFIED | Admin and superadmin rows are read from control PostgreSQL and verified with bcrypt in `authController.js:loginUser`. Store ownership/assignment is loaded from the control database. |
 | Manager lookup and password check | PARTIALLY VERIFIED | Manager identity/store metadata is resolved using control `users` and `smartstock_staff_access`; the manager password is normally checked against the tenant's `smartstock_staff_accounts`. If that tenant account is missing, the legacy control-database password hash is checked and copied to the tenant during migration. A missing/unavailable tenant database fails with an explicit 409/503; cached SQLite manager credentials do not allow fresh offline login. |

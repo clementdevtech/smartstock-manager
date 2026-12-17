@@ -28,6 +28,7 @@
     "cloudinary": "^2.11.0",
     "cors": "^2.8.5",
     "csv-parser": "^3.2.0",
+    "docx": "^9.17.0",
     "dotenv": "^17.2.3",
     "electron-log": "^5.4.3",
     "electron-store": "^11.0.2",

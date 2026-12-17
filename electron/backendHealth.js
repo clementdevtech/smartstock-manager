@@ -5,6 +5,7 @@ function waitForBackendHealth({
   timeoutMs,
   backendProcess,
   getSpawnError = () => null,
+  getBackendOutput = () => "",
   retryIntervalMs = 500,
   requestTimeoutMs = 3000,
 }) {
@@ -38,8 +39,12 @@ function waitForBackendHealth({
         const code = exitCode ?? "unknown";
         const signal = signalCode;
         const detail = signal ? `, signal ${signal}` : "";
+        const output = String(getBackendOutput() || "").trim();
+        const outputDetail = output
+          ? ` Backend output: ${output.slice(-1200)}`
+          : "";
         finish(new Error(
-          `Embedded backend exited before readiness (code ${code}${detail}). Check the application logs.`
+          `Embedded backend exited before readiness (code ${code}${detail}).${outputDetail}`
         ));
         return;
       }

@@ -1,11 +1,15 @@
 # SmartStock release history
 
-This index records the SmartStock versions that have a Git tag, plus the
-prepared 1.2.11 release notes. Use each version's GitHub Release page for its
-original installer files and checksums.
+This index records released SmartStock versions and prepared release notes.
+Use each released version's GitHub Release page for its original installer
+files and checksums.
 
 | Version | Status | User-facing summary |
 | --- | --- | --- |
+| [2.0.3](./v2.0.3.md) | Prepared; not published | Desktop startup fix and resilient background update downloads |
+| [2.0.2](./v2.0.2.md) | Released | Secure settings recovery and improved desktop startup diagnostics |
+| [2.0.1](./v2.0.1.md) | Released | Accounting tools, inventory workflows, and signed Android download |
+| [2.0.0](./v2.0.0.md) | Released | Initial 2.0.0 release |
 | [1.2.11](./v1.2.11.md) | Prepared; not published | Reliable desktop update checks and refreshed Linux app icon |
 | [1.2.10](./v1.2.10.md) | Released | Cross-platform download page and refreshed Android, Windows, and Linux packages |
 | [1.2.9](./v1.2.9.md) | Released | Guided workflows, database setup improvements, Android update delivery, Windows/Linux packaging |
